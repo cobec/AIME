@@ -11,8 +11,10 @@ import type MapView from '@arcgis/core/views/MapView.js';
 import type SceneView from '@arcgis/core/views/SceneView.js';
 import SketchViewModel from '@arcgis/core/widgets/Sketch/SketchViewModel.js';
 import type { UpdateOptions, UpdateToolEventInfo } from '@arcgis/core/widgets/Sketch/types.js';
+import type { ProposedWaypoint } from '../services/ibex-route-chat.service';
 import type { AimeGraphicsLayers, AimeLayers } from '../services/map-layers.service';
 import * as routing from '../services/routes.service';
+import { buildBufferOverlap, buildCorridorOverlap } from '../services/route-protection-overlap.service';
 import { findReferenceId, referenceSources } from '../services/waypoint-reference.service';
 import type {
   ConfirmAction, InvalidCell, Notify, RouteMode, RouteSummary, ViewType, Waypoint, WaypointField,
@@ -20,7 +22,8 @@ import type {
 } from '../types/aime.types';
 import { errorMessage } from '../utils/error-message';
 import {
-  FEET_PER_METER, applyRowAction, invalidCellKey, positionKey, samePosition, toLngLat, toXY, waypointFieldLimits,
+  DEFAULT_VERTICAL_SEPARATION_FT, FEET_PER_METER, applyRowAction, invalidCellKey, positionKey, samePosition, toLngLat,
+  toXY, verticalSeparationLimits, waypointFieldLimits,
 } from '../utils/waypoints';
 
 type View = MapView | SceneView;
@@ -31,6 +34,16 @@ type Reshape = {
   graphic: RouteGraphic;
   syncing: boolean;
   removed: Map<string, Waypoint>;
+};
+/** A waypoint stacked directly above a route's first or last waypoint for vertical takeoff or landing. */
+type VerticalPair = {
+  ground: Waypoint;
+  upper: Waypoint;
+  /** The pair's last synced position, used to tell which of the two stacked points was moved. */
+  x: number;
+  y: number;
+  /** The upper altitude was set by hand, so it no longer follows the climb/descent height. */
+  manual: boolean;
 };
 type SaveField = 'name' | 'departing' | 'arriving';
 type RouteListAction = 'zoom' | 'edit' | 'delete';
@@ -64,6 +77,10 @@ export interface RouteWorkflowSnapshot {
   readonly tableEditable: boolean;
   readonly tableEmptyText: string;
   readonly invalidCells: Readonly<Record<string, InvalidCell>>;
+  /** Climb/descent height for the new route's vertical takeoff and landing points, in feet. */
+  readonly verticalSeparationFt: number;
+  readonly verticalSeparationError: string;
+  readonly hasVerticalPoints: boolean;
   readonly canUndo: boolean;
   readonly canFinish: boolean;
   readonly hint: string;
@@ -125,6 +142,7 @@ export class RouteWorkflowController {
     color: string;
     dirty: boolean;
     reshape?: Reshape;
+    vertical: VerticalPair[];
   } = {
     mode: 'none',
     points: [],
@@ -133,7 +151,11 @@ export class RouteWorkflowController {
     color: routeColors[0],
     dirty: false,
     reshape: undefined,
+    vertical: [],
   };
+
+  private verticalSeparationFt: number = DEFAULT_VERTICAL_SEPARATION_FT;
+  private verticalSeparationError = '';
 
   private tableEditable = false;
   private tableEmptyText = 'No waypoints';
@@ -201,6 +223,9 @@ export class RouteWorkflowController {
       tableEditable: this.tableEditable,
       tableEmptyText: this.tableEmptyText,
       invalidCells: Object.fromEntries(this.invalidCells),
+      verticalSeparationFt: this.verticalSeparationFt,
+      verticalSeparationError: this.verticalSeparationError,
+      hasVerticalPoints: this.verticalPairs().length > 0,
       canUndo: mode === 'draw' && this.session.points.length > 0,
       canFinish: this.session.points.length >= 2,
       hint: mode === 'draw'
@@ -389,6 +414,10 @@ export class RouteWorkflowController {
 
     if (field === 'alt') {
       point.z = value / FEET_PER_METER;
+      for (const pair of this.verticalPairs()) {
+        if (pair.upper === point) pair.manual = true;
+      }
+      this.applyVerticalSeparation();
     } else {
       let [longitude, latitude] = toLngLat(point.x, point.y);
       if (field === 'lon') {
@@ -397,6 +426,7 @@ export class RouteWorkflowController {
         latitude = value;
       }
       [point.x, point.y] = toXY(longitude, latitude);
+      this.linkVerticalPositions();
     }
     this.handleTableChange();
   }
@@ -406,8 +436,133 @@ export class RouteWorkflowController {
     if (!applyRowAction(this.session.points, index, op)) {
       return;
     }
+    this.session.vertical = this.verticalPairs();
     this.invalidCells.clear();
     this.handleTableChange();
+  }
+
+  /** Sets the new route's climb/descent height from the details panel. */
+  setVerticalSeparation(rawText: string) {
+    const text = rawText.trim();
+    const value = Number(text);
+    const { min, max, message } = verticalSeparationLimits;
+    if (text === '' || !Number.isFinite(value) || value < min || value > max) {
+      this.verticalSeparationError = message;
+      this.updateRouteUI();
+      return;
+    }
+    this.verticalSeparationError = '';
+    this.verticalSeparationFt = value;
+    for (const pair of this.session.vertical) {
+      pair.manual = false;
+    }
+    if (this.applyVerticalSeparation()) {
+      this.handleTableChange();
+    } else {
+      this.updateRouteUI();
+    }
+  }
+
+  //#endregion
+
+  //#region Vertical Takeoff and Landing
+
+  private resetVerticalSeparation() {
+    this.verticalSeparationFt = DEFAULT_VERTICAL_SEPARATION_FT;
+    this.verticalSeparationError = '';
+  }
+
+  /** Stacked pairs that are still next to each other; reordering or inserting rows unlinks a pair. */
+  private verticalPairs() {
+    const { points } = this.session;
+    return this.session.vertical.filter(({ ground, upper }) => {
+      const index = points.indexOf(ground);
+      return index >= 0 && Math.abs(points.indexOf(upper) - index) === 1;
+    });
+  }
+
+  /** Adds a climb point above the first waypoint and a descent point above the last one. */
+  private addVerticalPoints() {
+    const points = this.session.points;
+    // Ibex or snapping can repeat an end point; the managed climb/descent points replace those repeats.
+    while (points.length > 2 && samePosition(points[1], [points[0].x, points[0].y])) {
+      points.splice(1, 1);
+    }
+    while (points.length > 2 && samePosition(points[points.length - 2], [points[points.length - 1].x, points[points.length - 1].y])) {
+      points.splice(points.length - 2, 1);
+    }
+    const stack = (ground: Waypoint): VerticalPair => ({
+      ground,
+      upper: { x: ground.x, y: ground.y, z: ground.z, ref: ground.ref },
+      x: ground.x,
+      y: ground.y,
+      manual: false,
+    });
+    const climb = stack(points[0]);
+    const descent = stack(points[points.length - 1]);
+    points.splice(1, 0, climb.upper);
+    points.splice(points.length - 1, 0, descent.upper);
+    this.session.vertical = [climb, descent];
+    this.applyVerticalSeparation();
+
+    for (const pair of this.session.vertical) {
+      // The ground elevation and Ref ID usually arrive after the points are stacked.
+      pair.upper.ready = pair.ground.ready?.then(() => {
+        if (!this.session.vertical.includes(pair)) return;
+        pair.upper.ref ||= pair.ground.ref;
+        if (this.applyVerticalSeparation() && this.session.reshape && !this.session.reshape.syncing) {
+          this.applyPointsToReshapeGraphic();
+        }
+        this.refreshWaypoints();
+      });
+    }
+  }
+
+  /** Recognizes stacked end points on a saved route so they stay together while it is reshaped. */
+  private findVerticalPairs(): VerticalPair[] {
+    const points = this.session.points;
+    const pairs: VerticalPair[] = [];
+    const add = (ground: Waypoint, upper: Waypoint) => {
+      if (samePosition(upper, [ground.x, ground.y])) {
+        pairs.push({ ground, upper, x: ground.x, y: ground.y, manual: true });
+      }
+    };
+    if (points.length >= 3) add(points[0], points[1]);
+    if (points.length >= 4) add(points[points.length - 1], points[points.length - 2]);
+    return pairs;
+  }
+
+  /** Keeps each managed upper point the climb/descent height above its ground point. Returns true if a point changed. */
+  private applyVerticalSeparation() {
+    const offset = this.verticalSeparationFt / FEET_PER_METER;
+    let changed = false;
+    for (const pair of this.verticalPairs()) {
+      const z = pair.ground.z + offset;
+      if (!pair.manual && pair.upper.z !== z) {
+        pair.upper.z = z;
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
+  /** Moves the other point of a stacked pair when one of them is moved. Returns true if a point changed. */
+  private linkVerticalPositions() {
+    let changed = false;
+    for (const pair of this.verticalPairs()) {
+      const { ground, upper } = pair;
+      const groundMoved = ground.x !== pair.x || ground.y !== pair.y;
+      const upperMoved = upper.x !== pair.x || upper.y !== pair.y;
+      if (groundMoved !== upperMoved) {
+        const [moved, other] = groundMoved ? [ground, upper] : [upper, ground];
+        other.x = moved.x;
+        other.y = moved.y;
+        changed = true;
+      }
+      pair.x = ground.x;
+      pair.y = ground.y;
+    }
+    return changed;
   }
 
   //#endregion
@@ -537,13 +692,60 @@ export class RouteWorkflowController {
       graphic: undefined,
       dirty: false,
       color: routeColors[this.routes.length % routeColors.length],
+      vertical: [],
     });
+    this.resetVerticalSeparation();
     this.requireDrawSketch().polylineSymbol = draftSymbol(this.session.color);
     this.setTable({ emptyText: 'Click the map to add waypoints.' });
     this.setProfiles(null, true);
     this.updateRouteUI();
     this.requireMapView().focus();
     this.requireDrawSketch().create('polyline', { hasZ: true });
+  }
+
+  /** Loads reviewed chat waypoints into the same unsaved draft used by the manual editor. */
+  async startProposedRoute(waypoints: ProposedWaypoint[]) {
+    const view = this.requireMapView();
+    const checkReady = () => {
+      if (this.host.getActiveViewType() !== '2d' || this.mapView !== view) {
+        throw new Error('Switch to the 2D map to apply the proposed route.');
+      }
+      if (this.isCreating() || this.session.mode === 'edit' || this.savingRoute || this.savingEdits) {
+        throw new Error('Finish or cancel the current route before applying the proposed route.');
+      }
+    };
+    checkReady();
+    await this.host.closePopup();
+    checkReady();
+    const points = waypoints.map(({ longitude, latitude }) =>
+      this.createWaypoint(toXY(longitude, latitude), { queryElevation: true }),
+    );
+    this.resetSaveDialog();
+    Object.assign(this.session, {
+      points,
+      redo: [],
+      graphic: undefined,
+      dirty: false,
+      color: routeColors[this.routes.length % routeColors.length],
+      vertical: [],
+    });
+    this.resetVerticalSeparation();
+    try {
+      await this.startDraft({ openSaveDialog: false });
+    } catch (error) {
+      if (this.session.points === points) this.endRouteCreation();
+      throw error;
+    }
+    if (this.session.points !== points) return false;
+
+    try {
+      await view.goTo(this.routePolyline(points));
+    } catch (error) {
+      if (!(error instanceof Error && error.name === 'AbortError')) {
+        this.host.notify('warning', 'Draft created, but the map could not zoom to it', errorMessage(error));
+      }
+    }
+    return this.session.points === points;
   }
 
   finishDrawing() {
@@ -577,22 +779,29 @@ export class RouteWorkflowController {
     await this.startDraft();
   }
 
-  private async startDraft() {
+  private async startDraft({ openSaveDialog = true } = {}) {
+    const points = this.session.points;
     this.session.mode = 'draft';
+    this.addVerticalPoints();
     this.host.graphicsLayers.pointGraphicsLyr.removeAll();
     this.updateRouteUI();
     // Give pending elevation and Ref ID lookups a moment so the draft starts complete, but don't block on slow services.
     await Promise.race([
-      Promise.all(this.session.points.map((point) => point.ready)),
+      Promise.all(points.map((point) => point.ready)),
       new Promise((resolve) => setTimeout(resolve, 3000)),
     ]);
-    if (this.session.mode !== 'draft') {
+    if (this.session.mode !== 'draft' || this.session.points !== points) {
       return;
     }
     this.setTable({ editable: true });
-    const graphic = new Graphic({ geometry: this.routePolyline(this.session.points), symbol: draftSymbol(this.session.color) });
+    const graphic = new Graphic({ geometry: this.routePolyline(points), symbol: draftSymbol(this.session.color) });
     await this.startReshape(this.requireMapView(), graphic);
-    this.openSaveDialog();
+    if (this.session.mode !== 'draft' || this.session.points !== points) return;
+    if (openSaveDialog) {
+      this.openSaveDialog();
+    } else {
+      this.refreshWaypoints();
+    }
   }
 
   private autofill(field: 'departing' | 'arriving', value = '') {
@@ -732,7 +941,7 @@ export class RouteWorkflowController {
   }
 
   private endRouteCreation() {
-    Object.assign(this.session, { mode: 'none', points: [], redo: [], dirty: false });
+    Object.assign(this.session, { mode: 'none', points: [], redo: [], dirty: false, vertical: [] });
     this.drawSketch?.cancel();
     this.endReshape();
     this.host.graphicsLayers.pointGraphicsLyr.removeAll();
@@ -820,6 +1029,13 @@ export class RouteWorkflowController {
       }
     }
     this.alignPoints(path, { useZ: true, restore: reshape.removed });
+    this.session.vertical = this.verticalPairs();
+    // Wait for the drag to end: replacing the graphic mid-drag would interrupt it.
+    if (info?.type !== 'reshape' && info?.type !== 'move' && this.linkVerticalPositions()) {
+      setTimeout(() => {
+        if (this.session.reshape === reshape) this.applyPointsToReshapeGraphic();
+      });
+    }
     this.session.dirty = true;
     this.refreshWaypoints();
   }
@@ -860,6 +1076,7 @@ export class RouteWorkflowController {
       mode: 'view',
       graphic,
       dirty: false,
+      vertical: [],
       points: geometry.paths[0].map(([x, y, z], index) => ({
         x, y, z: z ?? 0, ref: attributes.navReference[index] ?? '',
       })),
@@ -877,7 +1094,7 @@ export class RouteWorkflowController {
 
   private clearRouteDetails() {
     this.endReshape();
-    Object.assign(this.session, { mode: 'none', graphic: undefined, points: [], dirty: false });
+    Object.assign(this.session, { mode: 'none', graphic: undefined, points: [], dirty: false, vertical: [] });
     this.setTable();
     this.setProfiles(null, false);
     this.updateRouteUI();
@@ -986,6 +1203,7 @@ export class RouteWorkflowController {
     await this.host.closePopup();
     this.showRouteDetails(graphic);
     this.session.mode = 'edit';
+    this.session.vertical = this.findVerticalPairs();
     this.setTable({ editable: true });
     this.updateRouteUI();
 
@@ -1128,12 +1346,19 @@ export class RouteWorkflowController {
 
   //#region Saved Routes
 
+  setRouteProtectionView(is3D: boolean) {
+    const { routeBufferLyr, routeCorridorLyr } = this.host.graphicsLayers;
+    routeBufferLyr.visible = !is3D;
+    routeCorridorLyr.visible = is3D;
+  }
+
   /** Rebuilds the route list and redraws the selected routes. Resolves once they are displayed. */
   async populateExistingRoutes(selectedItems: string[] = [...this.selected]) {
     const { existingRoutesLyr, uamLyr } = this.host.layers;
     this.pendingRoutes.clear();
     existingRoutesLyr.removeAll();
     this.host.graphicsLayers.routeBufferLyr.removeAll();
+    this.host.graphicsLayers.routeCorridorLyr.removeAll();
 
     this.routesLoading = true;
     this.updateRouteUI();
@@ -1161,8 +1386,11 @@ export class RouteWorkflowController {
   private setRouteVisibility(routeName: string, selected: boolean) {
     if (!selected) {
       this.pendingRoutes.delete(routeName);
-      for (const layer of [this.host.layers.existingRoutesLyr, this.host.graphicsLayers.routeBufferLyr]) {
-        layer.removeMany(layer.graphics.filter((graphic) => graphic.attributes.route_name === routeName).toArray());
+      const { routeBufferLyr, routeCorridorLyr } = this.host.graphicsLayers;
+      for (const layer of [this.host.layers.existingRoutesLyr, routeBufferLyr, routeCorridorLyr]) {
+        layer.removeMany(layer.graphics.filter(({ attributes }) =>
+          attributes.route_name === routeName || attributes.collisionRoutes?.includes(routeName),
+        ).toArray());
       }
       return Promise.resolve();
     }
@@ -1190,13 +1418,42 @@ export class RouteWorkflowController {
       if (this.pendingRoutes.get(routeName)?.token !== token) {
         return;
       }
-      const { routeGraphic, bufferGraphic } = routing.buildRouteGraphics(features, spatialReference);
-      this.host.graphicsLayers.routeBufferLyr.add(bufferGraphic);
+      const { routeGraphic, bufferGraphic, corridorGraphic } = routing.buildRouteGraphics(features, spatialReference);
+      const { routeBufferLyr, routeCorridorLyr } = this.host.graphicsLayers;
+      routeBufferLyr.graphics.add(bufferGraphic, 0);
       this.host.layers.existingRoutesLyr.add(routeGraphic);
+      if (corridorGraphic) {
+        routeCorridorLyr.add(corridorGraphic);
+      } else {
+        this.host.notify('warning', `No 3D protection corridor for "${routeName}"`, 'One or more waypoints have a missing or invalid altitude.');
+      }
+      this.addRouteProtectionOverlaps(routeName, bufferGraphic, corridorGraphic);
     } catch (error) {
       console.error(`Could not display route "${routeName}":`, error);
       this.host.notify('danger', `Could not display route "${routeName}"`, errorMessage(error));
     }
+  }
+
+  private addRouteProtectionOverlaps(routeName: string, buffer: Graphic, corridor: Graphic | null) {
+    const { routeBufferLyr, routeCorridorLyr } = this.host.graphicsLayers;
+    const addOverlaps = (layer: typeof routeBufferLyr, graphic: Graphic, build: typeof buildBufferOverlap) => {
+      const otherRoutes = layer.graphics.filter((other) =>
+        other !== graphic && !other.attributes.collisionRoutes,
+      );
+      for (const other of otherRoutes) {
+        try {
+          const overlap = build(graphic, other);
+          if (overlap) layer.add(overlap);
+        } catch (error) {
+          const message = `Could not compare route protection for "${routeName}" and "${other.attributes.route_name}"`;
+          console.error(message, error);
+          this.host.notify('warning', message, errorMessage(error));
+        }
+      }
+    };
+
+    addOverlaps(routeBufferLyr, buffer, buildBufferOverlap);
+    if (corridor) addOverlaps(routeCorridorLyr, corridor, buildCorridorOverlap);
   }
 
   //#endregion

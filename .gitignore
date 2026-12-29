@@ -6,6 +6,16 @@
 # Node artifact files
 node_modules/
 dist/
+coverage/
+*.tsbuildinfo
+.vite/
+.eslintcache
+
+# Environment files (keep the checked-in examples)
+.env
+.env.*
+!.env.example
+*.local
 
 # Compiled Java class files
 *.class
@@ -21,10 +31,16 @@ dist/
 
 # Maven
 target/
-dist/
 
 # JetBrains IDE
 .idea/
+
+# VS Code (keep shared workspace settings)
+.vscode/*
+!.vscode/settings.json
+!.vscode/extensions.json
+!.vscode/launch.json
+!.vscode/tasks.json
 
 # Unit test reports
 TEST*.xml

@@ -10,9 +10,12 @@ import { bufferExecute } from '@arcgis/core/geometry/operators/bufferOperator.js
 import { geodeticLengthExecute, geodeticLengthLoad } from '@arcgis/core/geometry/operators/geodeticLengthOperator.js';
 import type FeatureLayer from '@arcgis/core/layers/FeatureLayer.js';
 import type { FeatureEditResult } from '@arcgis/core/editing/types.js';
+import LineSymbol3D from '@arcgis/core/symbols/LineSymbol3D.js';
 import type { RouteInput, RouteSummary } from '../types/aime.types';
+import { protectionHalfHeightFt, protectionHalfWidthNm } from './route-protection-overlap.service';
 
 const lengthOperatorReady = geodeticLengthLoad();
+const routeProtectionColor = [64, 190, 240, 0.25];
 
 function routeLength(polyline: Polyline) {
   return geodeticLengthExecute(polyline, { unit: 'nautical-miles' }).toFixed(2);
@@ -184,7 +187,7 @@ export async function queryRouteFeatures(uamLyr: FeatureLayer, spatialReference:
   return results.features;
 }
 
-/** Builds the route line graphic (with its popup and actions) and its 0.6 nm protection buffer. */
+/** Builds the saved route and its protection graphics for the 2D map and 3D scene. */
 export function buildRouteGraphics(features: Graphic[], spatialReference: SpatialReference) {
   if (features.length < 2) {
     throw new Error('The route has fewer than two waypoints.');
@@ -261,7 +264,11 @@ export function buildRouteGraphics(features: Graphic[], spatialReference: Spatia
     },
   });
 
-  return { routeGraphic, bufferGraphic: createRouteBuffer(routeGraphic) };
+  return {
+    routeGraphic,
+    bufferGraphic: createRouteBuffer(routeGraphic),
+    corridorGraphic: createRouteCorridor(route, routeGraphic.attributes),
+  };
 }
 
 function createRouteBuffer(routeGraphic: Graphic) {
@@ -269,7 +276,7 @@ function createRouteBuffer(routeGraphic: Graphic) {
   if (!geometry) {
     throw new Error('Cannot buffer a route without geometry.');
   }
-  const buffer = bufferExecute(geometry, 0.3, { unit: 'nautical-miles' });
+  const buffer = bufferExecute(geometry, protectionHalfWidthNm, { unit: 'nautical-miles' });
   if (!buffer) {
     throw new Error('Could not calculate the route protection buffer.');
   }
@@ -278,12 +285,38 @@ function createRouteBuffer(routeGraphic: Graphic) {
     geometry: buffer,
     symbol: {
       type: 'simple-fill',
-      color: [250, 165, 20, 0.25],
+      color: routeProtectionColor,
       outline: {
         color: [0, 0, 0, 0.25],
         width: 1,
       },
     },
     attributes: routeGraphic.attributes,
+  });
+}
+
+function createRouteCorridor(route: Polyline, attributes: Graphic['attributes']) {
+  if (!route.paths.every((path) => path.every((vertex) => Number.isFinite(vertex[2])))) {
+    return null;
+  }
+
+  return new Graphic({
+    geometry: route,
+    attributes,
+    symbol: new LineSymbol3D({
+      symbolLayers: [{
+        type: 'path',
+        profile: 'quad',
+        // Keep the cross-section upright on climbs and descents.
+        profileRotation: 'heading',
+        anchor: 'center',
+        width: 2 * protectionHalfWidthNm * 1852,
+        height: 2 * protectionHalfHeightFt * 0.3048,
+        join: 'round',
+        cap: 'round',
+        castShadows: false,
+        material: { color: routeProtectionColor },
+      }],
+    }),
   });
 }

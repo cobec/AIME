@@ -6,6 +6,12 @@ import { defineConfig } from 'vite'
 // build with `npm run build -- --base=/aime/`; the router and media URLs follow BASE_URL.
 export default defineConfig({
   plugins: [react()],
+  server: {
+    // The AIME server (server/) handles /api, including the route assistant. Keep this port in sync with its PORT.
+    proxy: {
+      '/api': `http://localhost:${process.env.AIME_SERVER_PORT ?? 60001}`,
+    },
+  },
   build: {
     target: 'es2023',
   },

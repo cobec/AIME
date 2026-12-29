@@ -7,6 +7,7 @@ import esriId from '@arcgis/core/identity/IdentityManager.js';
 import Portal from '@arcgis/core/portal/Portal.js';
 
 const PORTAL_URL = 'https://cobec.maps.arcgis.com';
+const SHARING_URL = `${PORTAL_URL}/sharing`;
 
 export interface PortalUser {
   username: string;
@@ -32,9 +33,16 @@ export function signIn(): Promise<void> {
     });
 
     esriId.registerOAuthInfos([info]);
-    await esriId.getCredential(`${info.portalUrl}/sharing`);
+    await esriId.getCredential(SHARING_URL);
   })();
   return signInRequest;
+}
+
+/** Returns the signed-in user's portal token so the AIME server can verify who is calling it. */
+export async function getPortalToken(): Promise<string> {
+  await signIn();
+  const { token } = await esriId.getCredential(SHARING_URL);
+  return token;
 }
 
 /** Loads the portal and returns the signed-in user's profile. */

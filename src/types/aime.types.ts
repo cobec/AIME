@@ -73,6 +73,10 @@ export interface RouteDetailsView {
   emptyText: string
   /** Keyed by `${index}:${field}`. */
   invalidCells: Record<string, InvalidCell>
+  /** Climb/descent height for a new route's vertical takeoff and landing points, in feet. */
+  verticalSeparationFt: number
+  verticalSeparationError: string
+  hasVerticalPoints: boolean
 }
 
 /** Messages sent from the route panel pop-out window to the map page. */

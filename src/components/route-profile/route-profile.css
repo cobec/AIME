@@ -1,0 +1,107 @@
+/*******************************************************************************
+ * Copyright (c) 2024. Cobec Consulting Incorporated
+ ******************************************************************************/
+
+.route-profile {
+  width: 100%;
+  padding: 6px 8px 4px;
+  box-sizing: border-box;
+  background-color: var(--calcite-color-foreground-1);
+  border-top: 1px solid var(--calcite-color-border-3);
+  color: var(--calcite-color-text-2);
+  font-size: var(--calcite-font-size--2);
+}
+
+.route-profile-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+}
+
+.route-profile-title {
+  font-weight: var(--calcite-font-weight-semibold);
+  color: var(--calcite-color-text-1);
+}
+
+.route-profile-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+
+.route-profile-legend .swatch {
+  display: inline-block;
+  width: 14px;
+  height: 8px;
+  margin-right: 4px;
+  vertical-align: middle;
+}
+
+.swatch.ground { background-color: rgba(150, 115, 80, 0.7); }
+.swatch.flight-plan { height: 3px; background-color: #00c5ff; }
+.swatch.corridor { background-color: rgba(64, 190, 240, 0.25); }
+.swatch.obstacle { width: 8px; height: 10px; background-color: #ffb020; clip-path: polygon(50% 0, 100% 100%, 0 100%); }
+.swatch.obstacle.conflict { background-color: #ff4d4f; }
+
+.route-profile-summary {
+  margin-left: auto;
+}
+
+.route-profile-summary.warning {
+  color: var(--calcite-color-status-warning);
+}
+
+.route-profile-chart {
+  position: relative;
+}
+
+.route-profile-chart svg {
+  display: block;
+  cursor: crosshair;
+}
+
+.route-profile-status {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+}
+
+.route-profile-grid line { stroke: var(--calcite-color-border-3); stroke-width: 1; }
+.route-profile-grid text,
+.route-profile-axis { fill: var(--calcite-color-text-3); font-size: 11px; }
+.route-profile-ground { fill: rgba(150, 115, 80, 0.55); }
+.route-profile-ground-line { fill: none; stroke: rgb(150, 115, 80); stroke-width: 1.5; }
+.route-profile-corridor { fill: rgba(64, 190, 240, 0.2); stroke: none; }
+.route-profile-flight-plan { fill: none; stroke: #00c5ff; stroke-width: 2; }
+.route-profile-obstacle line { stroke: #ffb020; stroke-width: 1.5; }
+.route-profile-obstacle path { fill: #ffb020; }
+.route-profile-obstacle.conflict line { stroke: #ff4d4f; }
+.route-profile-obstacle.conflict path { fill: #ff4d4f; }
+.route-profile-cursor { stroke: var(--calcite-color-text-2); stroke-dasharray: 3 3; pointer-events: none; }
+
+.route-profile-tooltip {
+  position: absolute;
+  top: 8px;
+  z-index: 1;
+  padding: 6px 8px;
+  background-color: var(--calcite-color-foreground-1);
+  border: 1px solid var(--calcite-color-border-2);
+  box-shadow: var(--calcite-shadow-sm);
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.route-profile-tooltip dl {
+  display: grid;
+  grid-template-columns: auto auto;
+  gap: 2px 10px;
+  margin: 4px 0 0;
+}
+
+.route-profile-tooltip dd {
+  margin: 0;
+  color: var(--calcite-color-text-1);
+  text-align: right;
+}

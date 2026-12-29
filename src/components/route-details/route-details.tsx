@@ -4,10 +4,12 @@
 
 import '@esri/calcite-components/components/calcite-action'
 import '@esri/calcite-components/components/calcite-button'
+import '@esri/calcite-components/components/calcite-input-number'
 import '@esri/calcite-components/components/calcite-input-text'
 import '@esri/calcite-components/components/calcite-label'
 import '@esri/calcite-components/components/calcite-panel'
 import type { RouteDetailsView, WaypointField, WaypointRowAction } from '../../types/aime.types'
+import { verticalSeparationLimits } from '../../utils/waypoints'
 import WaypointTable from '../waypoint-table/waypoint-table'
 import './route-details.css'
 
@@ -20,6 +22,7 @@ export interface RouteDetailsActions {
   onOpenColorPicker: () => void
   onEditCell: (index: number, field: WaypointField, text: string) => void
   onRowAction: (index: number, op: WaypointRowAction) => void
+  onVerticalSeparation: (text: string) => void
   onCancelEdits: () => void
   onSaveEdits: () => void
 }
@@ -92,6 +95,25 @@ export default function RouteDetails({ details, actions }: Props) {
           </calcite-button>
         </calcite-label>
       </div>
+      {mode === 'draft' && details.hasVerticalPoints && (
+        <calcite-label className='vertical-separation'>
+          Climb/descent height
+          <calcite-input-number
+            name='vertical-separation'
+            min={verticalSeparationLimits.min}
+            max={verticalSeparationLimits.max}
+            suffixText='ft'
+            readOnly={!actions}
+            value={String(details.verticalSeparationFt)}
+            status={details.verticalSeparationError ? 'invalid' : 'idle'}
+            validationMessage={details.verticalSeparationError}
+            oncalciteInputNumberChange={(event) => actions?.onVerticalSeparation(event.currentTarget.value)}
+          />
+          <span className='vertical-separation-hint'>
+            The 2nd and 2nd-to-last waypoints sit directly above the start and end for vertical takeoff and landing.
+          </span>
+        </calcite-label>
+      )}
       <div className='waypoint-list'>
         <WaypointTable
           points={details.points}

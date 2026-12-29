@@ -616,6 +616,12 @@ export function createAimeMap() {
     graphics: []
   });
 
+  const routeCorridorLyr = new GraphicsLayer({
+    title: "Route Protection - 0.6nm, ±500 ft",
+    elevationInfo: { mode: "absolute-height" },
+    visible: false
+  });
+
   const routeEditGraphicLyr = new GraphicsLayer({
     title: "Editable Route",
     graphics: [],
@@ -645,6 +651,7 @@ export function createAimeMap() {
       classAirspaceLyr,
       vertiportsLyr,
       routeBufferLyr,
+      routeCorridorLyr,
       existingRoutesLyr,
       routeEditGraphicLyr,
       LARoutesLyr,
@@ -657,6 +664,14 @@ export function createAimeMap() {
     title: "Airspace Window"
   });
   map.layers.add(airspaceWindow);
+
+  // Marks the point under the pointer on the route elevation profile.
+  const profileHoverLyr = new GraphicsLayer({
+    title: "Elevation Profile Location",
+    elevationInfo: { mode: "absolute-height" },
+    listMode: "hide"
+  });
+  map.layers.add(profileHoverLyr);
 
   const layers = {
     airportsLyr,
@@ -678,8 +693,10 @@ export function createAimeMap() {
     lineGraphicsLyr,
     pointGraphicsLyr,
     routeBufferLyr,
+    routeCorridorLyr,
     routeEditGraphicLyr,
-    airspaceWindow
+    airspaceWindow,
+    profileHoverLyr
   };
 
   return { map, layers, graphicsLayers };

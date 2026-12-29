@@ -9,7 +9,6 @@ import '@arcgis/map-components/components/arcgis-basemap-gallery'
 import '@arcgis/map-components/components/arcgis-compass'
 import '@arcgis/map-components/components/arcgis-direct-line-measurement-3d'
 import '@arcgis/map-components/components/arcgis-distance-measurement-2d'
-import '@arcgis/map-components/components/arcgis-elevation-profile'
 import '@arcgis/map-components/components/arcgis-expand'
 import '@arcgis/map-components/components/arcgis-map'
 import '@arcgis/map-components/components/arcgis-navigation-toggle'
@@ -23,12 +22,12 @@ import '@esri/calcite-components/components/calcite-panel'
 import '@esri/calcite-components/components/calcite-shell'
 import '@esri/calcite-components/components/calcite-shell-panel'
 import { RouteWorkflowController } from '../../controllers/route-workflow.controller'
-import { useElevationProfiles } from '../../hooks/use-elevation-profiles'
 import { useMapViews, type SwitchViewSteps } from '../../hooks/use-map-views'
 import { useMeasurement } from '../../hooks/use-measurement'
 import { useNotifications } from '../../hooks/use-notifications'
 import { usePortalUser } from '../../hooks/use-portal-user'
 import { useRoutePanelPopout } from '../../hooks/use-route-panel-popout'
+import { useRouteProfile } from '../../hooks/use-route-profile'
 import { exportIntersectingFlights } from '../../services/cross-section.service'
 import { createAimeMap } from '../../services/map-layers.service'
 import type { RouteDetailsView, ViewType } from '../../types/aime.types'
@@ -39,9 +38,11 @@ import FeatureEditor from '../feature-editor/feature-editor'
 import MapContents from '../map-contents/map-contents'
 import MeasurementToolbar from '../measurement-toolbar/measurement-toolbar'
 import PointerCoordinates from '../pointer-coordinates/pointer-coordinates'
+import RouteChat from '../route-chat/route-chat'
 import RouteColorPicker from '../route-color-picker/route-color-picker'
 import RouteDetails, { type RouteDetailsActions } from '../route-details/route-details'
 import RouteList from '../route-list/route-list'
+import RouteProfileChart from '../route-profile/route-profile'
 import RouteSaveDialog from '../route-save-dialog/route-save-dialog'
 import RouteToolbar from '../route-toolbar/route-toolbar'
 import SidePanel, { type SidePanelSection } from '../side-panel/side-panel'
@@ -79,7 +80,7 @@ function AimeMapWorkspace() {
     getActiveViewType, getActiveView, getActiveElement, closePopup, switchView,
   } = useMapViews(layers.classAirspaceLyr)
   const { activeTool, distance2DRef, distance3DRef, area2DRef, area3DRef, selectTool } = useMeasurement(getActiveViewType)
-  const { profile2DRef, profile3DRef, setProfiles, transferProfile } = useElevationProfiles()
+  const { state: profile, setProfiles, setHover: setProfileHover } = useRouteProfile(map, layers.obstaclesLyr, graphicsLayers.profileHoverLyr)
   const [controller] = useState(() => new RouteWorkflowController({
     map,
     layers,
@@ -107,6 +108,9 @@ function AimeMapWorkspace() {
     tableEditable: route.tableEditable,
     emptyText: route.tableEmptyText,
     invalidCells: { ...route.invalidCells },
+    verticalSeparationFt: route.verticalSeparationFt,
+    verticalSeparationError: route.verticalSeparationError,
+    hasVerticalPoints: route.hasVerticalPoints,
   }), [route])
   const { poppedOut, popOut } = useRoutePanelPopout(details, notify)
 
@@ -149,8 +153,10 @@ function AimeMapWorkspace() {
   const switchSteps = useMemo<SwitchViewSteps>(() => ({
     canLeave: () => controller.leaveCurrentRoute(),
     prepare: () => selectTool(),
-    transfer: transferProfile,
-  }), [controller, selectTool, transferProfile])
+    transfer: (is3D) => {
+      controller.setRouteProtectionView(is3D)
+    },
+  }), [controller, selectTool])
 
   const showView = useCallback((next: ViewType) => switchView(next, switchSteps), [switchView, switchSteps])
 
@@ -175,6 +181,7 @@ function AimeMapWorkspace() {
     onOpenColorPicker: () => setColorPickerOpen(true),
     onEditCell: (index, field, text) => controller.editWaypointCell(index, field, text),
     onRowAction: (index, op) => controller.applyWaypointRowAction(index, op),
+    onVerticalSeparation: (text) => controller.setVerticalSeparation(text),
     onCancelEdits: () => controller.cancelEdits(),
     onSaveEdits: () => controller.saveEdits(),
   }
@@ -200,7 +207,7 @@ function AimeMapWorkspace() {
         id: 'routes-container',
         text: 'Routes',
         icon: 'conditional-rules-path',
-        description: 'Draw new drone routes and manage saved ones.',
+        description: 'Draw, draft with Ibex, and manage drone routes.',
         content: (
           <>
             <div className='section-intro'>
@@ -225,6 +232,14 @@ function AimeMapWorkspace() {
                 Switch to the 2D view to draw a route.
               </p>
             </div>
+            {/* Static hosts like GitHub Pages have no /api server for the assistant. */}
+            {import.meta.env.MODE !== 'pages' && <RouteChat
+              canApply={!!mapView && !is3D && !route.creating && route.mode !== 'edit' && !route.savingRoute && !route.savingEdits}
+              applyHint={is3D ? 'Switch to the 2D map to apply the draft.'
+                : !mapView ? 'Wait for the 2D map to load.'
+                  : 'Finish or cancel the current route before applying this draft.'}
+              onApply={(waypoints) => controller.startProposedRoute(waypoints)}
+            />}
             <calcite-block heading='Saved routes' description='Check a route to show it on the map.' iconStart='list' expanded>
               <RouteList controller={controller} route={route} />
             </calcite-block>
@@ -382,38 +397,9 @@ function AimeMapWorkspace() {
 
         <PointerCoordinates mapView={mapView} />
 
-        <arcgis-elevation-profile
-          ref={profile2DRef}
-          className='elevation-profile'
-          slot='footer'
-          referenceElement='view-div'
-          distanceUnit='nautical-miles'
-          elevationUnit='feet'
-          hideChart
-          hideLegend
-          hidden
-          hideClearButton
-          hideSettingsButton
-          hideStartButton
-          hideSelectButton
-          hideUniformChartScalingToggle
-        />
-        <arcgis-elevation-profile
-          ref={profile3DRef}
-          className='elevation-profile'
-          slot='footer'
-          referenceElement='inset-div'
-          distanceUnit='nautical-miles'
-          elevationUnit='feet'
-          hideChart
-          hideLegend
-          hidden
-          hideClearButton
-          hideSettingsButton
-          hideStartButton
-          hideSelectButton
-          hideUniformChartScalingToggle
-        />
+        <div slot='footer' className='elevation-profile'>
+          <RouteProfileChart state={profile} onHover={setProfileHover} />
+        </div>
       </calcite-panel>
 
       <calcite-shell-panel slot='panel-end' width='m' hidden={route.mode === 'none' || poppedOut}>

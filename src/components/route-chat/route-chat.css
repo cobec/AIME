@@ -1,0 +1,50 @@
+.route-chat {
+  display: grid;
+  gap: 0.75rem;
+}
+
+.route-chat p {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.route-chat-transcript,
+.route-chat-proposal ol {
+  max-block-size: 13rem;
+  overflow: auto;
+}
+
+.route-chat-transcript p {
+  white-space: pre-wrap;
+  padding: 0.5rem;
+  background: var(--calcite-color-foreground-2);
+}
+
+.route-chat-transcript > div + div {
+  margin-block-start: 0.25rem;
+}
+
+.route-chat-lookups {
+  margin: 0.25rem 0 0;
+  padding-inline-start: 1.25rem;
+  font-size: var(--calcite-font-size--1);
+  color: var(--calcite-color-text-3);
+}
+
+.route-chat-composer {
+  display: flex;
+  align-items: flex-end;
+  gap: 0.5rem;
+}
+
+.route-chat-composer textarea {
+  box-sizing: border-box;
+  flex: 1;
+  min-inline-size: 0;
+  max-block-size: 9rem;
+  field-sizing: content;
+  resize: none;
+  font: inherit;
+  color: inherit;
+  background: var(--calcite-color-foreground-1);
+}

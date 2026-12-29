@@ -5,6 +5,13 @@
 import type { CalciteIconName, Waypoint, WaypointField, WaypointRow, WaypointRowAction } from '../types/aime.types'
 
 export const FEET_PER_METER = 3.281
+/** New routes climb and descend vertically this far above their first and last waypoints. */
+export const DEFAULT_VERTICAL_SEPARATION_FT = 50
+export const verticalSeparationLimits = {
+  min: 1,
+  max: 1000,
+  message: 'Climb/descent height must be from 1 to 1,000 feet.',
+} as const
 const ORIGIN_SHIFT = 20037508.342789244
 const MAX_MERCATOR_LATITUDE = 85.05112878
 
