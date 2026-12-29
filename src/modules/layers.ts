@@ -3,6 +3,7 @@
  *******************************************************************************/
 
 import { authenticateUser } from "./userAuthentication.js";
+import { getElement } from "../dom.js";
 
 const [FeatureLayer, GraphicsLayer, Map, Portal] = await $arcgis.import([
     "@arcgis/core/layers/FeatureLayer.js",
@@ -21,7 +22,7 @@ authenticateUser().then(async () => {
     if (!user) {
         throw new Error("The portal did not return a signed-in user.");
     }
-    Object.assign(document.getElementById("userId"), {
+    Object.assign(getElement("userId", "calcite-navigation-user"), {
         username: user.username,
         fullName: user.fullName,
         thumbnail: user.thumbnailUrl
@@ -208,7 +209,7 @@ authenticateUser().then(async () => {
                     }  
                 }
             ],
-            symbol: {
+            defaultSymbol: {
                 type: "simple-fill",
                 style: "none",
                 outline: {
@@ -241,7 +242,7 @@ authenticateUser().then(async () => {
                 }
             ]
         },
-        labelingInfo: {
+        labelingInfo: [{
             labelExpressionInfo: { expression: "$feature.FIX_ID" },
             symbol: {
                 type: "text",
@@ -252,7 +253,7 @@ authenticateUser().then(async () => {
             },
             labelPlacement: "above-left",
             minScale: 500000
-        },
+        }],
         // renderer: {
         //     type: "unique-value",
         //     field: "FIX_USE_CODE",
@@ -347,7 +348,7 @@ authenticateUser().then(async () => {
             title: "{fix_id}",
             lastEditInfoEnabled: false
         },
-        labelingInfo: {
+        labelingInfo: [{
             labelExpressionInfo: { expression: "$feature.fix_id" },
             symbol: {
                 type: "text",
@@ -358,7 +359,7 @@ authenticateUser().then(async () => {
             },
             labelPlacement: "above-center",
             minScale: 500000
-        },
+        }],
         renderer: {
             type: "simple",
             symbol: {
@@ -442,12 +443,11 @@ authenticateUser().then(async () => {
             symbol: {
                 type: "picture-marker",
                 url: "media/obstacle.png",
-                contentType: "image/png",
                 width: "12px",
                 height: "18.33px"
             }
         },
-        labelingInfo: {
+        labelingInfo: [{
             symbol: {
                 type: "text",
                 color: "black",
@@ -461,7 +461,7 @@ authenticateUser().then(async () => {
             labelExpressionInfo: {
                 expression: "$feature.AMSL + TextFormatting.NewLine + '(' + $feature.AGL + ')'"
             }
-        },
+        }],
         minScale: 500000,
         visible: false 
     });
@@ -488,7 +488,6 @@ authenticateUser().then(async () => {
             symbol: {
                 type: "picture-marker",
                 url: "media/vertiport.png",
-                contentType: "image/png",
                 width: "15px",
                 height: "15px"
             }

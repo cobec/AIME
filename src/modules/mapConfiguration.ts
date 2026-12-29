@@ -3,20 +3,24 @@
  *******************************************************************************/
 
 import { map } from "./layers.js";
+import { getElement } from "../dom.js";
 
 await Promise.all([
     customElements.whenDefined("arcgis-map"),
     customElements.whenDefined("arcgis-scene")
 ]);
 
-export const mapElement = document.getElementById("view-div");
-export const sceneElement = document.getElementById("inset-div");
+export const mapElement = getElement("view-div", "arcgis-map");
+export const sceneElement = getElement("inset-div", "arcgis-scene");
 
 mapElement.map = map;
 sceneElement.map = map;
 
-function configurePopup(viewElement) {
+function configurePopup(viewElement: typeof mapElement | typeof sceneElement) {
     const popup = viewElement.popupElement;
+    if (!popup) {
+        throw new Error("The ArcGIS view did not initialize its popup.");
+    }
     popup.dockEnabled = true;
     popup.dockOptions = { position: "bottom-right", breakpoint: false };
 }
@@ -33,5 +37,5 @@ export const sceneReady = sceneElement.viewOnReady().then(() => {
 
 sceneReady.catch((error) => {
     console.error("Could not initialize the ArcGIS scene:", error);
-    document.getElementById("btn3d").disabled = true;
+    getElement("btn3d", "calcite-button").disabled = true;
 });

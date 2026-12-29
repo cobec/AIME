@@ -2,14 +2,24 @@
  * Copyright (c) 2024. Cobec Consulting Incorporated
  *******************************************************************************/
 
-const icons = { success: "check-circle", info: "information", warning: "exclamation-mark-triangle", danger: "exclamation-mark-triangle" };
+const icons = { success: "check-circle", info: "information", warning: "exclamation-mark-triangle", danger: "exclamation-mark-triangle" } as const;
 
-export function errorMessage(error) {
-    return error?.details?.messages?.[0] || error?.message || String(error ?? "Unknown error");
+type AlertKind = keyof typeof icons;
+
+export function errorMessage(error: unknown): string {
+    if (error && typeof error === "object") {
+        const details = "details" in error ? error.details : undefined;
+        if (details && typeof details === "object" && "messages" in details && Array.isArray(details.messages)) {
+            const message = details.messages[0];
+            if (typeof message === "string" && message) return message;
+        }
+        if ("message" in error && typeof error.message === "string" && error.message) return error.message;
+    }
+    return String(error ?? "Unknown error");
 }
 
 // Shows a toast-style alert. Danger alerts stay open until dismissed so the message isn't missed.
-export function notify(kind, title, message = "") {
+export function notify(kind: AlertKind, title: string, message = "") {
     const alert = document.createElement("calcite-alert");
     alert.kind = kind;
     alert.icon = icons[kind];
@@ -35,8 +45,13 @@ export function notify(kind, title, message = "") {
     alert.open = true;
 }
 
-export function confirmAction({ heading, message, confirmLabel = "Confirm", kind = "danger" }) {
-    return new Promise((resolve) => {
+export function confirmAction({ heading, message, confirmLabel = "Confirm", kind = "danger" }: {
+    heading: string;
+    message: string;
+    confirmLabel?: string;
+    kind?: AlertKind;
+}) {
+    return new Promise<boolean>((resolve) => {
         let confirmed = false;
         const dialog = document.createElement("calcite-dialog");
         dialog.heading = heading;

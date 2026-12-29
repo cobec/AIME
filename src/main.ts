@@ -2,12 +2,20 @@
  * Copyright (c) 2024. Cobec Consulting Incorporated
  *******************************************************************************/
 
+import $ from "jquery";
+import { getElement } from "./dom.js";
 import { map, layers, graphicsLayers } from "./modules/layers.js";
 import { mapElement, mapView, sceneElement, sceneReady } from "./modules/mapConfiguration.js";
 import { elevationProfile, elevationProfile3D, setProfileChartVisible } from "./modules/elevationProfile.js";
 import * as routing from "./modules/routing.js";
 import { notify, confirmAction, errorMessage } from "./modules/notifications.js";
 import { WaypointTable, toLngLat } from "./modules/waypointTable.js";
+import type { Waypoint } from "./modules/waypointTable.js";
+import type { SimpleLineSymbolProperties } from "@arcgis/core/symbols/SimpleLineSymbol.js";
+import type { SolidEdges3DProperties } from "@arcgis/core/symbols/edges/SolidEdges3D.js";
+import type { UpdateOptions, UpdateToolEventInfo } from "@arcgis/core/widgets/Sketch/types.js";
+import type { QueryProperties } from "@arcgis/core/rest/support/Query.js";
+import type { LayerInfo } from "@arcgis/core/legend/types.js";
 
 const [Graphic, uniqueValues, SketchViewModel, Polyline, Point, Basemap, GraphicsLayer] = await $arcgis.import([
     "@arcgis/core/Graphic.js",
@@ -33,16 +41,23 @@ function initializeApplication() {
             LARoutesLyr: swimTraffic
         } = layers;
         const { pointGraphicsLyr, routeEditGraphicLyr } = graphicsLayers;
-        let activeView = mapView;
-        let activeViewElement = mapElement;
+        type ViewElement = typeof mapElement | typeof sceneElement;
+        type View = ViewElement["view"];
+        let activeView: View = mapView;
+        let activeViewElement: ViewElement = mapElement;
 
         routing.populateExistingRoutes([]);
 
         //#region Layer Filters
 
-        function bindLayerFilter(layer, fieldSelect, valueSelect, toggle) {
+        function bindLayerFilter(
+            layer: typeof layers.airportsLyr,
+            fieldSelect: HTMLElementTagNameMap["calcite-combobox"],
+            valueSelect: HTMLElementTagNameMap["calcite-combobox"],
+            toggle: HTMLElementTagNameMap["calcite-switch"]
+        ) {
             async function applyFilter() {
-                const field = fieldSelect.value;
+                const field = [fieldSelect.value].flat()[0];
                 const values = [valueSelect.value].flat().filter((value) => value !== "" && value != null);
                 const where = toggle.checked && field && values.length
                     ? `${field} IN (${values.map((value) => `'${String(value).replaceAll("'", "''")}'`).join(",")})`
@@ -56,7 +71,7 @@ function initializeApplication() {
             }
 
             fieldSelect.addEventListener("calciteComboboxChange", async () => {
-                const field = fieldSelect.value;
+                const field = [fieldSelect.value].flat()[0];
                 valueSelect.replaceChildren();
                 await applyFilter();
                 if (!field) {
@@ -64,14 +79,14 @@ function initializeApplication() {
                 }
                 try {
                     const { uniqueValueInfos } = await uniqueValues({ layer, field });
-                    if (field !== fieldSelect.value) {
+                    if (field !== [fieldSelect.value].flat()[0]) {
                         return;
                     }
                     const values = uniqueValueInfos.map(({ value }) => value).filter((value) => value != null).sort();
                     valueSelect.replaceChildren(...values.map((value) => {
                         const item = document.createElement("calcite-combobox-item");
-                        item.setAttribute("label", value);
-                        item.setAttribute("value", value);
+                        item.setAttribute("label", String(value));
+                        item.setAttribute("value", String(value));
                         return item;
                     }));
                 } catch (error) {
@@ -208,30 +223,34 @@ function initializeApplication() {
         // After map load, create a customized Layer List widget
         // Place in left pane layer-list div
         // Add custom actions for legend and item details
-        const layerList = document.getElementById("layer-list");
-        function createLayerLegend(layer) {
+        const layerList = getElement("layer-list", "arcgis-layer-list");
+        function createLayerLegend(layer: NonNullable<LayerInfo["layer"]>) {
             const legend = document.createElement("arcgis-legend");
             legend.referenceElement = layerList.referenceElement;
-            legend.layerInfos = [{ layer }];
+            legend.layerInfos = [{ layer, title: layer.title ?? "" }];
             return legend;
         }
 
         layerList.listItemCreatedFunction = (event) => {
                     const item = event.item;
-                    if (item.layer.url != null) {
+                    if (!item.layer) return;
+                    if ("url" in item.layer && item.layer.url != null) {
                         item.actionsSections = [
                             [
                                 {
+                                    type: "button",
                                     title: "Legend",
                                     icon: "legend",
                                     id: "item-legend"
                                 },
                                 {
+                                    type: "button",
                                     title: "Filter",
                                     icon: "filter",
                                     id: "item-filter"
                                 },
                                 {
+                                    type: "button",
                                     title: "Item Details",
                                     icon: "information",
                                     id: "item-details"
@@ -240,7 +259,7 @@ function initializeApplication() {
                         ]
                     };
 
-                    if (item.layer.type != "group") {
+                    if (item.layer.type !== "group" && item.layer.type !== "subtype-sublayer") {
                         item.panel = {
                             icon: "legend",
                             content: createLayerLegend(item.layer),
@@ -252,8 +271,12 @@ function initializeApplication() {
         layerList.addEventListener("arcgisTriggerAction", ({ detail: event }) => {
                 const id = event.action.id;
                 if (id === "item-details") {
-                    window.open(event.item.layer.url);
+                    const { layer } = event.item;
+                    if (layer && "url" in layer && typeof layer.url === "string") {
+                        window.open(layer.url);
+                    }
                 } else if (id === "item-legend") {
+                    if (!event.item.layer || event.item.layer.type === "subtype-sublayer") return;
                     event.item.panel.content = createLayerLegend(event.item.layer);
                     event.item.panel.icon = "legend"
                 } else if (id === "item-filter") {
@@ -272,7 +295,9 @@ function initializeApplication() {
                 }
         });
 
-        Object.assign(document.getElementById("fix-edit-form"), {
+        const fixEditor = getElement("fix-edit-form", "arcgis-editor");
+        const vertiportEditor = getElement("vertiport-edit-form", "arcgis-editor");
+        Object.assign(fixEditor, {
             layerInfos: [
                 {
                     layer: vertiportsLyr,
@@ -293,7 +318,7 @@ function initializeApplication() {
             }
         });
 
-        Object.assign(document.getElementById("vertiport-edit-form"), {
+        Object.assign(vertiportEditor, {
             layerInfos: [
                 {
                     layer: uamFixLyr,
@@ -314,15 +339,26 @@ function initializeApplication() {
             }
         });
 
-        const measurementsToolbar = document.getElementById("measurements-toolbar");
+        const measurementsToolbar = getElement("measurements-toolbar", "calcite-action-bar");
         const measurementButtons = {
-            distance: document.getElementById("distance-measure"),
-            area: document.getElementById("area-measure")
+            distance: getElement("distance-measure", "calcite-action"),
+            area: getElement("area-measure", "calcite-action")
         };
-        let activeMeasurement;
+        const measurements = {
+            distance: {
+                "2d": getElement("distance-2d", "arcgis-distance-measurement-2d"),
+                "3d": getElement("distance-3d", "arcgis-direct-line-measurement-3d")
+            },
+            area: {
+                "2d": getElement("area-2d", "arcgis-area-measurement-2d"),
+                "3d": getElement("area-3d", "arcgis-area-measurement-3d")
+            }
+        };
+        type MeasurementTool = keyof typeof measurements;
+        let activeMeasurement: (typeof measurements)[MeasurementTool][View["type"]] | undefined;
         let measurementOperation = Promise.resolve();
 
-        function useMeasurement(tool) {
+        function useMeasurement(tool?: MeasurementTool) {
             measurementOperation = measurementOperation.then(async () => {
                 if (activeMeasurement) {
                     await activeMeasurement.clear();
@@ -333,7 +369,7 @@ function initializeApplication() {
                     button.active = name === tool;
                 }
                 if (tool) {
-                    activeMeasurement = document.getElementById(`${tool}-${activeView.type}`);
+                    activeMeasurement = measurements[tool][activeView.type];
                     activeMeasurement.hidden = false;
                     await activeMeasurement.start();
                 }
@@ -341,10 +377,10 @@ function initializeApplication() {
             return measurementOperation;
         }
 
-        for (const [tool, button] of Object.entries(measurementButtons)) {
-            button.addEventListener("click", () => useMeasurement(tool));
+        for (const tool of ["distance", "area"] as const) {
+            measurementButtons[tool].addEventListener("click", () => useMeasurement(tool));
         }
-        document.getElementById("clear-measure").addEventListener("click", () => useMeasurement());
+        getElement("clear-measure", "calcite-action").addEventListener("click", () => useMeasurement());
 
         //#endregion
 
@@ -365,7 +401,7 @@ function initializeApplication() {
         $("#btn3d").on("click", () => switchView(sceneElement));
         let switchingView = false;
 
-        async function switchView(nextElement) {
+        async function switchView(nextElement: ViewElement) {
             if (switchingView || nextElement === activeViewElement) {
                 return;
             }
@@ -403,9 +439,9 @@ function initializeApplication() {
                 setProfileChartVisible(targetProfile, !sourceProfile.hideChart);
                 nextElement.append(measurementsToolbar);
                 layerList.referenceElement = nextElement;
-                document.getElementById("create-route").disabled = is3D;
-                document.getElementById("create-route-hint").hidden = is3D;
-                document.getElementById("create-route-3d-hint").hidden = !is3D;
+                getElement("create-route", "calcite-button").disabled = is3D;
+                getElement("create-route-hint", "p").hidden = is3D;
+                getElement("create-route-3d-hint", "p").hidden = !is3D;
                 activeViewElement = nextElement;
                 activeView = nextView;
             } catch (error) {
@@ -445,7 +481,7 @@ function initializeApplication() {
                         }  
                     }
                 ],
-                symbol: {
+                defaultSymbol: {
                     type: "simple-fill",
                     style: "none",
                     outline: {
@@ -457,6 +493,9 @@ function initializeApplication() {
         }
 
         function to3DSymbology () {
+            const edges: SolidEdges3DProperties & { type: "solid" } = {
+                type: "solid", color: [50,50,50,0.25]
+            };
             classAirspaceLyr.elevationInfo = {
                 mode: "absolute-height",
                 featureExpressionInfo: {
@@ -477,10 +516,7 @@ function initializeApplication() {
                                 {
                                     type: "extrude",
                                     material: { color: [70,90,250,0.10] },
-                                    edges: {
-                                        type: "solid",
-                                        color: [50,50,50,0.25]
-                                    }
+                                    edges
                                 }
                             ]
                         }
@@ -493,10 +529,7 @@ function initializeApplication() {
                                 {
                                     type: "extrude",
                                     material: { color: [193,0,100,0.10] },
-                                    edges: {
-                                        type: "solid",
-                                        color: [50,50,50,0.25]
-                                    }
+                                    edges
                                 }
                             ]
                         }
@@ -506,7 +539,7 @@ function initializeApplication() {
                     {
                         type: "size",
                         valueExpression: "Number($feature.UPPER_VAL) - Number($feature.LOWER_VAL)",
-                        units: "feet"
+                        valueUnit: "feet"
                     }
                 ]
             };
@@ -520,7 +553,7 @@ function initializeApplication() {
         });
         map.layers.add(airspaceWindow);
 
-        const windowSketch = document.getElementById("cross-section-sketch");
+        const windowSketch = getElement("cross-section-sketch", "arcgis-sketch");
         Object.assign(windowSketch, {
             layer: airspaceWindow,
             availableCreateTools: ["polygon"],
@@ -543,7 +576,7 @@ function initializeApplication() {
         });
         windowSketch.addEventListener("arcgisCreate", ({ detail }) => {
             if (detail.state === "complete") {
-                intersectingFlights(detail.graphic.geometry).then((count) => {
+                intersectingFlights(detail.graphic?.geometry).then((count) => {
                     notify("success", "Cross-section exported", `${count} intersecting flight${count === 1 ? "" : "s"} saved to intersecting_flights.xlsx.`);
                 }, (error) => {
                     console.error("Could not calculate the airspace cross-section:", error);
@@ -552,8 +585,11 @@ function initializeApplication() {
             }
         });
 
-        async function intersectingFlights(windowGeometry) {
-            let query = {
+        async function intersectingFlights(windowGeometry: QueryProperties["geometry"]) {
+            if (!windowGeometry) {
+                throw new Error("The cross-section sketch has no geometry.");
+            }
+            const query: QueryProperties = {
                 geometry: windowGeometry,
                 spatialRelationship: "intersects",
                 outFields: ["*"],
@@ -581,7 +617,7 @@ function initializeApplication() {
             return intersectingFlights.length;
         }
 
-        async function querySWIM(query) {
+        async function querySWIM(query: QueryProperties) {
             let results = await swimTraffic.queryFeatures(query);
             console.log(results);
             let intersectingFlights = results.features.map((feature) => ({
@@ -598,7 +634,7 @@ function initializeApplication() {
             return intersectingFlights;
         }
 
-        async function queryADSB(query) {
+        async function queryADSB(query: QueryProperties) {
             const results = await adsbTracks.queryFeatures(query);
             return results.features.map((feature) => ({
                 attributes: {
@@ -619,7 +655,7 @@ function initializeApplication() {
 
         // Open Fix Creator Widget
         $("#create-fix").on("click", () => {
-            document.getElementById("fix-edit-form").hidden = false;
+            fixEditor.hidden = false;
             mapElement.closePopup();
         });
 
@@ -628,7 +664,7 @@ function initializeApplication() {
 
         // Open Vertiport Creator Widget
         $("#create-vertiport").on("click", () => {
-            document.getElementById("vertiport-edit-form").hidden = false;
+            vertiportEditor.hidden = false;
             mapElement.closePopup();
         });
 
@@ -644,33 +680,52 @@ function initializeApplication() {
         //   "draw"  - a new route line is being sketched on the map
         //   "draft" - the new line is complete but unsaved; it can be reshaped and saved
         //   "edit"  - an existing route is being reshaped and its attributes edited
-        const session = {
+        type RouteGraphic = InstanceType<typeof Graphic>;
+        type Reshape = {
+            sketch: InstanceType<typeof SketchViewModel>;
+            graphic: RouteGraphic;
+            syncing: boolean;
+            removed: Map<string, Waypoint>;
+        };
+        const routeColors = ["#00C5FF", "#FF9F1C", "#7BD389", "#FF5C8A", "#FFE066", "#B388FF"];
+        const session: {
+            mode: "none" | "view" | "draw" | "draft" | "edit";
+            points: Waypoint[];
+            redo: Waypoint[];
+            graphic?: RouteGraphic;
+            color: string;
+            dirty: boolean;
+            reshape?: Reshape;
+        } = {
             mode: "none",
             points: [],
             redo: [],
             graphic: undefined,
-            color: undefined,
+            color: routeColors[0],
             dirty: false,
             reshape: undefined
         };
         let routePanelPoppedOut = false;
 
-        const routeList = document.getElementById("existing-routes");
-        const routePanel = document.getElementById("panel-end");
-        const routeDetailsPanel = document.getElementById("route-details-panel");
-        const routeToolbar = document.getElementById("route-toolbar");
-        const routeHint = document.getElementById("route-hint");
-        const undoButton = document.getElementById("undo-vertex");
-        const finishButton = document.getElementById("complete-route");
-        const saveDraftButton = document.getElementById("save");
-        const saveDialog = document.getElementById("route-save-modal");
-        const routeNameInput = document.getElementById("route-name");
-        const routeDepInput = document.getElementById("route-dep");
-        const routeArrInput = document.getElementById("route-arr");
-        const routeColorPicker = document.getElementById("route-color");
-        const routeColors = ["#00C5FF", "#FF9F1C", "#7BD389", "#FF5C8A", "#FFE066", "#B388FF"];
+        const routeList = getElement("existing-routes", "calcite-list");
+        const routePanel = getElement("panel-end", "calcite-shell-panel");
+        const routeDetailsPanel = getElement("route-details-panel", "calcite-panel");
+        const routeToolbar = getElement("route-toolbar", "div");
+        const routeHint = getElement("route-hint", "div");
+        const undoButton = getElement("undo-vertex", "calcite-action");
+        const finishButton = getElement("complete-route", "calcite-action");
+        const saveDraftButton = getElement("save", "calcite-action");
+        const saveDialog = getElement("route-save-modal", "calcite-dialog");
+        const routeNameInput = getElement("route-name", "calcite-input-text");
+        const routeDepInput = getElement("route-dep", "calcite-input-text");
+        const routeArrInput = getElement("route-arr", "calcite-input-text");
+        const routeColorPicker = getElement("route-color", "calcite-color-picker");
+        const departingInput = getElement("depart-fac", "calcite-input-text");
+        const arrivingInput = getElement("arrive-fac", "calcite-input-text");
+        const displayColor = getElement("display-color", "calcite-color-picker");
+        const colorPicker = getElement("color-picker", "calcite-color-picker");
 
-        const waypointTable = new WaypointTable(document.getElementById("waypoint-table"), {
+        const waypointTable = new WaypointTable(getElement("waypoint-table", "table"), {
             onChange: handleTableChange
         });
 
@@ -679,7 +734,7 @@ function initializeApplication() {
             featureSources: [navaidsLyr, fixesLyr, airportsLyr, vertiportsLyr, uamFixLyr].map((layer) => ({ layer, enabled: true }))
         };
 
-        const routeUpdateOptions = {
+        const routeUpdateOptions: UpdateOptions = {
             tool: "reshape",
             enableZ: true,
             enableScaling: false,
@@ -692,11 +747,11 @@ function initializeApplication() {
             return session.mode === "draw" || session.mode === "draft";
         }
 
-        function draftSymbol(color) {
+        function draftSymbol(color: string): SimpleLineSymbolProperties & { type: "simple-line" } {
             return { type: "simple-line", color, width: "3", style: "short-dash" };
         }
 
-        function routePolyline(points) {
+        function routePolyline(points: Waypoint[]) {
             return new Polyline({
                 hasZ: true,
                 spatialReference: mapView.spatialReference,
@@ -704,7 +759,7 @@ function initializeApplication() {
             });
         }
 
-        function setProfiles(geometry, visible) {
+        function setProfiles(geometry: InstanceType<typeof Polyline> | null, visible: boolean) {
             for (const profile of [elevationProfile, elevationProfile3D]) {
                 profile.geometry = geometry;
                 setProfileChartVisible(profile, visible);
@@ -721,11 +776,11 @@ function initializeApplication() {
             routeDetailsPanel.heading = creating ? "New route"
                 : mode === "edit" ? `Editing: ${routeName}`
                 : routeName ?? "Route details";
-            document.getElementById("edit-form").hidden = creating;
-            document.getElementById("button-row").hidden = mode !== "edit";
-            document.getElementById("display-color-button").disabled = mode !== "edit";
-            document.getElementById("depart-fac").readOnly = mode !== "edit";
-            document.getElementById("arrive-fac").readOnly = mode !== "edit";
+            getElement("edit-form", "div").hidden = creating;
+            getElement("button-row", "div").hidden = mode !== "edit";
+            getElement("display-color-button", "calcite-button").disabled = mode !== "edit";
+            departingInput.readOnly = mode !== "edit";
+            arrivingInput.readOnly = mode !== "edit";
 
             routeToolbar.hidden = !creating;
             undoButton.disabled = mode !== "draw" || !session.points.length;
@@ -763,7 +818,7 @@ function initializeApplication() {
 
         //#region Waypoint Lookups
 
-        const referenceSources = [
+        const referenceSources: [typeof airportsLyr, string][] = [
             [fixesLyr, "FIX_ID"],
             [navaidsLyr, "NAV_ID"],
             [airportsLyr, "ARPT_ID"],
@@ -772,8 +827,8 @@ function initializeApplication() {
         ];
 
         // Returns the ID of the first fix, NAVAID, airport, vertiport, or AAM fix within 50 ft of the point.
-        async function findReferenceId(geometry) {
-            const query = {
+        async function findReferenceId(geometry: InstanceType<typeof Point>): Promise<string> {
+            const query: QueryProperties = {
                 geometry,
                 distance: 50,
                 units: "feet",
@@ -794,12 +849,15 @@ function initializeApplication() {
             return "";
         }
 
-        function createWaypoint([x, y, z], { queryElevation }) {
-            const point = { x, y, z: z ?? 0, ref: "" };
+        function createWaypoint([x, y, z]: number[], { queryElevation }: { queryElevation: boolean }) {
+            const point: Waypoint = { x, y, z: z ?? 0, ref: "" };
             const geometry = new Point({ x, y, spatialReference: mapView.spatialReference });
             let elevationChanged = false;
             point.ready = Promise.all([
                 queryElevation && map.ground.queryElevation(geometry).then((result) => {
+                    if (result.geometry.z == null) {
+                        throw new Error("No elevation was returned for the waypoint.");
+                    }
                     point.z = result.geometry.z;
                     elevationChanged = true;
                 }),
@@ -820,16 +878,16 @@ function initializeApplication() {
             return point;
         }
 
-        function samePosition(point, [x, y]) {
+        function samePosition(point: Waypoint, [x, y]: number[]) {
             return Math.abs(point.x - x) < 1e-6 && Math.abs(point.y - y) < 1e-6;
         }
 
-        function positionKey({ x, y }) {
+        function positionKey({ x, y }: Pick<Waypoint, "x" | "y">) {
             return `${x.toFixed(3)},${y.toFixed(3)}`;
         }
 
         // Matches the waypoints to a sketched path in place, keeping each waypoint's reference ID and elevation.
-        function alignPoints(path, { useZ, restore }) {
+        function alignPoints(path: number[][], { useZ, restore }: { useZ: boolean; restore?: Map<string, Waypoint> }) {
             const points = session.points;
             if (path.length === points.length) {
                 path.forEach(([x, y, z], index) => {
@@ -877,7 +935,10 @@ function initializeApplication() {
                 const index = info.vertices?.[0]?.vertexIndex ?? session.points.length;
                 session.points.length = Math.min(session.points.length, index);
                 session.redo = [];
-                session.points.push(...info.added.map((coordinates) => createWaypoint(coordinates, { queryElevation: true })));
+                const added = info.added.every((coordinate) => typeof coordinate === "number")
+                    ? (info.added.length ? [info.added] : [])
+                    : info.added.filter(Array.isArray);
+                session.points.push(...added.map((coordinates) => createWaypoint(coordinates, { queryElevation: true })));
                 refreshWaypoints();
             } else if (event.state === "complete") {
                 completeDrawing(event.graphic);
@@ -893,15 +954,19 @@ function initializeApplication() {
 
         // The SketchViewModel only reports undo/redo, so mirror its vertex stack here.
         drawSketch.on("undo", () => {
-            if (session.mode === "draw" && session.points.length) {
-                session.redo.push(session.points.pop());
+            if (session.mode === "draw") {
+                const point = session.points.pop();
+                if (!point) return;
+                session.redo.push(point);
                 refreshWaypoints();
             }
         });
 
         drawSketch.on("redo", () => {
-            if (session.mode === "draw" && session.redo.length) {
-                session.points.push(session.redo.pop());
+            if (session.mode === "draw") {
+                const point = session.redo.pop();
+                if (!point) return;
+                session.points.push(point);
                 refreshWaypoints();
             }
         });
@@ -947,9 +1012,10 @@ function initializeApplication() {
             }
         }
 
-        async function completeDrawing(graphic) {
+        async function completeDrawing(graphic: RouteGraphic | null | undefined) {
             pointGraphicsLyr.removeAll();
-            alignPoints(graphic?.geometry?.paths?.[0] ?? [], { useZ: false });
+            const geometry = graphic?.geometry;
+            alignPoints(geometry?.type === "polyline" ? geometry.paths[0] ?? [] : [], { useZ: false });
             if (session.points.length < 2) {
                 notify("warning", "Add at least two waypoints", "A route needs a start and an end. Start drawing again.");
                 session.points.length = 0;
@@ -978,7 +1044,7 @@ function initializeApplication() {
             openSaveDialog();
         }
 
-        function autofill(input, value = "") {
+        function autofill(input: HTMLElementTagNameMap["calcite-input-text"], value = "") {
             if (!input.value || input.value === input.dataset.autofill) {
                 input.value = value;
                 input.dataset.autofill = value;
@@ -1012,7 +1078,7 @@ function initializeApplication() {
             routeNameInput.status = "idle";
         }
 
-        function markRouteNameInvalid(message) {
+        function markRouteNameInvalid(message: string) {
             routeNameInput.validationMessage = message;
             routeNameInput.status = "invalid";
             routeNameInput.setFocus?.();
@@ -1023,21 +1089,23 @@ function initializeApplication() {
         });
 
         routeColorPicker.addEventListener("calciteColorPickerChange", () => {
-            if (!routeColorPicker.value) {
+            const { value } = routeColorPicker;
+            if (typeof value !== "string" || !value) {
                 return;
             }
-            session.color = routeColorPicker.value;
+            session.color = value;
             if (session.mode === "draft" && session.reshape) {
                 session.reshape.graphic.symbol = draftSymbol(session.color);
             }
         });
 
-        document.getElementById("route-save-cancel").addEventListener("click", () => {
+        getElement("route-save-cancel", "calcite-button").addEventListener("click", () => {
             saveDialog.open = false;
         });
 
-        document.getElementById("route-save").addEventListener("click", async (event) => {
-            const button = event.currentTarget;
+        const saveRouteButton = getElement("route-save", "calcite-button");
+        saveRouteButton.addEventListener("click", async () => {
+            const button = saveRouteButton;
             const name = routeNameInput.value.trim();
             if (button.loading || session.mode !== "draft") {
                 return;
@@ -1077,10 +1145,14 @@ function initializeApplication() {
             resetSaveDialog();
             await routing.populateExistingRoutes(visibleRoutes);
             const graphic = routing.findRouteGraphic(name);
-            if (graphic && session.mode === "none") {
+            if (graphic && routeSessionIsIdle()) {
                 showRouteDetails(graphic);
             }
         });
+
+        function routeSessionIsIdle() {
+            return session.mode === "none";
+        }
 
         // Resolves true when the new route was discarded.
         async function cancelRouteCreation({ confirm = true } = {}) {
@@ -1127,7 +1199,7 @@ function initializeApplication() {
 
         //#region Reshape Session (shared by new drafts and existing route edits)
 
-        async function startReshape(view, graphic) {
+        async function startReshape(view: View, graphic: RouteGraphic) {
             endReshape();
             const sketch = new SketchViewModel({
                 view,
@@ -1136,7 +1208,7 @@ function initializeApplication() {
                 snappingOptions,
                 tooltipOptions: { enabled: true }
             });
-            const reshape = { sketch, graphic, syncing: false, removed: new Map() };
+            const reshape: Reshape = { sketch, graphic, syncing: false, removed: new Map() };
             const isCurrent = () => session.reshape === reshape && !reshape.syncing;
             session.reshape = reshape;
             routeEditGraphicLyr.add(graphic);
@@ -1148,15 +1220,17 @@ function initializeApplication() {
                 if (state === "complete") {
                     // Clicking off the line ends the update; keep the route editable until Save or Cancel.
                     keepReshapeActive(reshape);
-                } else if (["vertex-add", "vertex-remove", "reshape", "reshape-stop", "move", "move-stop"].includes(toolEventInfo?.type)) {
+                } else if (toolEventInfo && ["vertex-add", "vertex-remove", "reshape", "reshape-stop", "move", "move-stop"].includes(toolEventInfo.type)) {
                     syncPointsFromReshape(reshape, toolEventInfo);
                 }
             });
-            sketch.on(["undo", "redo"], () => {
+            const syncHistory = () => {
                 if (isCurrent()) {
                     syncPointsFromReshape(reshape);
                 }
-            });
+            };
+            sketch.on("undo", syncHistory);
+            sketch.on("redo", syncHistory);
             // The Delete key removes the whole graphic when no vertex is selected; put it back.
             sketch.on("delete", () => {
                 if (session.reshape === reshape) {
@@ -1168,7 +1242,7 @@ function initializeApplication() {
             await sketch.update([graphic], routeUpdateOptions);
         }
 
-        function keepReshapeActive(reshape) {
+        function keepReshapeActive(reshape: Reshape) {
             setTimeout(() => {
                 if (session.reshape === reshape && !reshape.sketch.updateGraphics.length) {
                     reshape.sketch.update([reshape.graphic], routeUpdateOptions).catch((error) => {
@@ -1178,9 +1252,13 @@ function initializeApplication() {
             });
         }
 
-        function syncPointsFromReshape(reshape, info) {
-            const path = reshape.graphic.geometry.paths[0];
-            const vertices = info?.vertices ?? [];
+        function syncPointsFromReshape(reshape: Reshape, info?: UpdateToolEventInfo) {
+            const geometry = reshape.graphic.geometry;
+            if (geometry?.type !== "polyline") {
+                throw new Error("Cannot reshape a route without polyline geometry.");
+            }
+            const path = geometry.paths[0];
+            const vertices = info && "vertices" in info ? info.vertices : [];
             if (info?.type === "vertex-add") {
                 for (const { vertexIndex } of [...vertices].sort((a, b) => a.vertexIndex - b.vertexIndex)) {
                     session.points.splice(vertexIndex, 0, createWaypoint(path[vertexIndex], { queryElevation: false }));
@@ -1200,6 +1278,7 @@ function initializeApplication() {
 
         function applyPointsToReshapeGraphic() {
             const reshape = session.reshape;
+            if (!reshape) return;
             reshape.syncing = true;
             reshape.sketch.cancel();
             reshape.graphic.geometry = routePolyline(session.points);
@@ -1222,14 +1301,17 @@ function initializeApplication() {
 
         //#region Select Existing Route
 
-        function showRouteDetails(graphic) {
+        function showRouteDetails(graphic: RouteGraphic) {
+            const { attributes, geometry } = graphic;
+            if (geometry?.type !== "polyline") {
+                throw new Error("Cannot display route details without polyline geometry.");
+            }
             endReshape();
-            const { attributes } = graphic;
             Object.assign(session, {
                 mode: "view",
                 graphic,
                 dirty: false,
-                points: graphic.geometry.paths[0].map(([x, y, z], index) => ({
+                points: geometry.paths[0].map(([x, y, z], index) => ({
                     x, y, z: z ?? 0, ref: attributes.navReference[index] ?? ""
                 }))
             });
@@ -1240,7 +1322,7 @@ function initializeApplication() {
             $("#display-color").val(attributes.display_color);
             $("#display-color-button").text(attributes.display_color);
             waypointTable.setPoints(session.points);
-            setProfiles(graphic.geometry, true);
+            setProfiles(geometry, true);
             updateRouteUI();
         }
 
@@ -1263,7 +1345,7 @@ function initializeApplication() {
             return true;
         }
 
-        function bindRouteSelection(viewElement, view) {
+        function bindRouteSelection(viewElement: ViewElement, view: View) {
             view.on("click", async (event) => {
                 if (viewElement !== activeViewElement || (session.mode !== "none" && session.mode !== "view")) {
                     return;
@@ -1287,7 +1369,8 @@ function initializeApplication() {
         });
 
         routeList.addEventListener("calciteListItemSelect", async (event) => {
-            const item = event.target;
+            const item = event.target instanceof Element ? event.target.closest("calcite-list-item") : null;
+            if (!item?.label) return;
             const routeName = item.label;
             if (!item.selected && session.graphic?.attributes.route_name === routeName) {
                 if (!(await leaveCurrentRoute())) {
@@ -1301,19 +1384,25 @@ function initializeApplication() {
         });
 
         routeList.addEventListener("click", (event) => {
-            const action = event.target.closest?.("calcite-action[data-route-action]");
+            const action = event.target instanceof Element
+                && event.target.closest<HTMLElementTagNameMap["calcite-action"]>("calcite-action[data-route-action]");
             if (!action) {
                 return;
             }
             event.stopPropagation();
-            handleRouteListAction(action.closest("calcite-list-item"), action.dataset.routeAction).catch((error) => {
+            const item = action.closest("calcite-list-item");
+            if (!item) return;
+            handleRouteListAction(item, action.dataset.routeAction).catch((error) => {
                 console.error("Route action failed:", error);
                 notify("danger", "Something went wrong", errorMessage(error));
             });
         });
 
-        async function handleRouteListAction(item, action) {
+        async function handleRouteListAction(item: HTMLElementTagNameMap["calcite-list-item"], action?: string) {
             const routeName = item.label;
+            if (!routeName) {
+                throw new Error("The selected route list item has no name.");
+            }
             if (action === "delete") {
                 await deleteRouteWithConfirmation(routeName);
                 return;
@@ -1336,7 +1425,9 @@ function initializeApplication() {
                     await activeViewElement.closePopup();
                     showRouteDetails(graphic);
                 }
-                await activeView.goTo(graphic.geometry.extent.clone().expand(1.5));
+                const extent = graphic.geometry?.extent;
+                if (!extent) throw new Error(`Route "${routeName}" has no extent.`);
+                await activeView.goTo(extent.clone().expand(1.5));
             }
         }
 
@@ -1344,7 +1435,7 @@ function initializeApplication() {
 
         //#region Edit Existing Route
 
-        async function startEditing(graphic) {
+        async function startEditing(graphic: RouteGraphic) {
             if (session.mode === "edit" && session.graphic === graphic) {
                 return;
             }
@@ -1373,22 +1464,25 @@ function initializeApplication() {
             if (session.mode !== "edit") {
                 return true;
             }
+            const { graphic } = session;
+            if (!graphic) throw new Error("No route is currently being edited.");
             if (confirm && session.dirty) {
                 const discard = await confirmAction({
                     heading: "Discard your changes?",
-                    message: `Unsaved changes to "${session.graphic.attributes.route_name}" will be lost.`,
+                    message: `Unsaved changes to "${graphic.attributes.route_name}" will be lost.`,
                     confirmLabel: "Discard changes"
                 });
                 if (!discard) {
                     return false;
                 }
             }
-            showRouteDetails(session.graphic);
+            showRouteDetails(graphic);
             return true;
         }
 
-        function bindRouteActions(viewElement) {
+        function bindRouteActions(viewElement: ViewElement) {
             const popup = viewElement.popupElement;
+            if (!popup) throw new Error("The ArcGIS view did not initialize its popup.");
             popup.addEventListener("arcgisTriggerAction", ({ detail }) => {
                 const graphic = popup.selectedFeature;
                 if (!graphic || viewElement !== activeViewElement) {
@@ -1413,7 +1507,7 @@ function initializeApplication() {
 
         $("#cancel-edits").on("click", () => cancelEdits());
 
-        for (const input of [document.getElementById("depart-fac"), document.getElementById("arrive-fac")]) {
+        for (const input of [departingInput, arrivingInput]) {
             input.addEventListener("calciteInputTextInput", () => {
                 if (session.mode === "edit") {
                     session.dirty = true;
@@ -1421,20 +1515,25 @@ function initializeApplication() {
             });
         }
 
-        $("#save-edits").on("click", async (event) => {
-            const button = event.currentTarget;
+        const saveEditsButton = getElement("save-edits", "calcite-button");
+        $(saveEditsButton).on("click", async () => {
+            const button = saveEditsButton;
             if (button.loading || session.mode !== "edit" || warnInvalidWaypoints()) {
                 return;
             }
-            const routeName = session.graphic.attributes.route_name;
+            const routeName = session.graphic?.attributes.route_name;
+            if (!routeName) {
+                notify("danger", "Could not save route changes", "No route is currently being edited.");
+                return;
+            }
 
             button.loading = true;
             try {
                 await routing.saveRouteEdits({
                     name: routeName,
-                    departing: $("#depart-fac")[0].value,
-                    arriving: $("#arrive-fac")[0].value,
-                    color: $("#display-color")[0].value,
+                    departing: departingInput.value,
+                    arriving: arrivingInput.value,
+                    color: readRouteColor(displayColor),
                     points: session.points.map(({ x, y, z, ref }) => [...toLngLat(x, y), z, ref])
                 });
             } catch (error) {
@@ -1469,9 +1568,9 @@ function initializeApplication() {
         });
 
         $("#confirm-color-edit").on("click", () => {
-            const color = $("#color-picker")[0].value;
+            const color = readRouteColor(colorPicker);
             $("#display-color-button").text(color);
-            $("#display-color").val(color);
+            displayColor.value = color;
             $("#color-picker-panel").css("display", "none");
             $("#confirm-color-edit").css("display", "none");
             if (session.mode === "edit") {
@@ -1479,11 +1578,18 @@ function initializeApplication() {
             }
         });
 
+        function readRouteColor(picker: HTMLElementTagNameMap["calcite-color-picker"]): string {
+            if (typeof picker.value !== "string") {
+                throw new Error("The route color picker must use a string color format.");
+            }
+            return picker.value;
+        }
+
         //#endregion
 
         //#region Delete Route
 
-        async function deleteRouteWithConfirmation(routeName) {
+        async function deleteRouteWithConfirmation(routeName: string) {
             const confirmed = await confirmAction({
                 heading: "Delete route?",
                 message: `"${routeName}" and all of its waypoints will be permanently deleted. This can't be undone.`,
@@ -1548,9 +1654,9 @@ function initializeApplication() {
 
         //#region Left Panel Navigation
 
-        const sidePanel = document.getElementById("panel");
-        const sideShellPanel = document.getElementById("panel-start");
-        const sectionActions = [...sideShellPanel.querySelectorAll("calcite-action[data-section]")];
+        const sidePanel = getElement("panel", "calcite-panel");
+        const sideShellPanel = getElement("panel-start", "calcite-shell-panel");
+        const sectionActions = [...sideShellPanel.querySelectorAll<HTMLElementTagNameMap["calcite-action"]>("calcite-action[data-section]")];
 
         function closeSidePanel() {
             sectionActions.forEach((action) => (action.active = false));
@@ -1558,10 +1664,11 @@ function initializeApplication() {
             sideShellPanel.collapsed = true;
         }
 
-        function openSection(action) {
+        function openSection(action: HTMLElementTagNameMap["calcite-action"]) {
             for (const other of sectionActions) {
                 other.active = other === action;
-                document.getElementById(other.dataset.section).hidden = other !== action;
+                if (!other.dataset.section) throw new Error("Sidebar action is missing its section ID.");
+                getElement(other.dataset.section, "section").hidden = other !== action;
             }
             sidePanel.heading = action.text;
             sidePanel.description = action.dataset.description ?? "";
@@ -1593,7 +1700,7 @@ function initializeApplication() {
             }
         });
 
-        let newWindow;
+        let newWindow: Window | null | undefined;
 
         $("#right-panel-launch").on("click", () => {
             newWindow = window.open("route-panel.html", "_blank", "width=500,height=600");
@@ -1630,8 +1737,11 @@ function initializeApplication() {
 
         function updatePopupContent() {
             if (newWindow && !newWindow.closed) {
-                const panel = document.getElementById("panel-end");
+                const panel = routePanel;
                 const copy = panel.cloneNode(true);
+                if (!(copy instanceof HTMLElement)) {
+                    throw new Error("Could not copy the route panel.");
+                }
                 copy.querySelector("#right-panel-launch")?.remove();
                 copy.querySelector("#route-details-panel")?.removeAttribute("closable");
                 for (const input of panel.querySelectorAll("calcite-input-text")) {

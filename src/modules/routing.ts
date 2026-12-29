@@ -5,6 +5,8 @@
 import { mapView } from "./mapConfiguration.js";
 import { layers, graphicsLayers } from "./layers.js";
 import { notify, errorMessage } from "./notifications.js";
+import { getElement } from "../dom.js";
+import type { FeatureEditResult } from "@arcgis/core/editing/types.js";
 
 const [Point, Polyline, Graphic, lengthOperator, bufferOperator] = await $arcgis.import([
     "@arcgis/core/geometry/Point.js",
@@ -18,31 +20,39 @@ await lengthOperator.geodeticLengthLoad();
 
 const { uamLyr, existingRoutesLyr } = layers;
 const { routeBufferLyr } = graphicsLayers;
-const pendingRoutes = new Map();
+const pendingRoutes = new Map<string, { token: object; request: Promise<void> }>();
 
-function routeLength(polyline) {
+interface RouteInput {
+    name: string;
+    departing: string;
+    arriving: string;
+    color: string;
+    points: [x: number, y: number, altitudeMeters: number, referenceId: string][];
+}
+
+function routeLength(polyline: InstanceType<typeof Polyline>) {
     return lengthOperator.geodeticLengthExecute(polyline, { unit: "nautical-miles" }).toFixed(2);
 }
 
-function routeNameWhere(routeName) {
+function routeNameWhere(routeName: string) {
     return `route_name = '${routeName.replaceAll("'", "''")}'`;
 }
 
-function throwFirstEditError(results) {
+function throwFirstEditError(results: FeatureEditResult[]) {
     const failed = results.find((result) => result.error);
     if (failed) {
         throw failed.error;
     }
 }
 
-async function routeNameExists(routeName) {
+async function routeNameExists(routeName: string) {
     const name = routeName.replaceAll("'", "''").toUpperCase();
     const count = await uamLyr.queryFeatureCount({ where: `UPPER(route_name) = '${name}'` });
     return count > 0;
 }
 
 // points: [x, y, z, navId] in the map's Web Mercator coordinates, z in meters.
-async function saveNewRoute({ name, departing, arriving, color, points }) {
+async function saveNewRoute({ name, departing, arriving, color, points }: RouteInput) {
     if (!name || points.length < 2) {
         throw new Error("A route requires a name and at least two waypoints.");
     }
@@ -85,7 +95,7 @@ async function saveNewRoute({ name, departing, arriving, color, points }) {
 
 // points: [longitude, latitude, z, navId], z in meters. Existing point features are reused in
 // sequence order, extra waypoints are added, and leftover point features are deleted.
-async function saveRouteEdits({ name, departing, arriving, color, points }) {
+async function saveRouteEdits({ name, departing, arriving, color, points }: RouteInput) {
     if (points.length < 2) {
         throw new Error("A route requires at least two waypoints.");
     }
@@ -103,11 +113,12 @@ async function saveRouteEdits({ name, departing, arriving, color, points }) {
     });
     const distance = routeLength(polyline);
 
-    const addFeatures = [];
-    const updateFeatures = [];
+    const addFeatures: InstanceType<typeof Graphic>[] = [];
+    const updateFeatures: InstanceType<typeof Graphic>[] = [];
     points.forEach((p, index) => {
         const point_seq = (index + 1) * 10;
         const attributes = {
+            ...(features[index] ? { OBJECTID: features[index].attributes.OBJECTID } : {}),
             "route_name": name,
             "departing_fac": departing,
             "arriving_fac": arriving,
@@ -121,9 +132,6 @@ async function saveRouteEdits({ name, departing, arriving, color, points }) {
             "unique_id": name + "_" + point_seq
         };
         const existing = features[index];
-        if (existing) {
-            attributes.OBJECTID = existing.attributes.OBJECTID;
-        }
         const graphic = new Graphic({
             geometry: new Point({ x: p[0], y: p[1], z: p[2], spatialReference: { wkid: 4326 } }),
             attributes
@@ -136,7 +144,7 @@ async function saveRouteEdits({ name, departing, arriving, color, points }) {
     throwFirstEditError([...result.addFeatureResults, ...result.updateFeatureResults, ...result.deleteFeatureResults]);
 }
 
-async function deleteRoute(routeName) {
+async function deleteRoute(routeName: string) {
     const { features } = await uamLyr.queryFeatures({
         where: routeNameWhere(routeName),
         outFields: ["OBJECTID"]
@@ -148,10 +156,10 @@ async function deleteRoute(routeName) {
 }
 
 function selectedRouteNames() {
-    return document.getElementById("existing-routes").selectedItems.map((item) => item.label);
+    return getElement("existing-routes", "calcite-list").selectedItems.map((item) => item.label);
 }
 
-function createRouteAction(action, icon, text) {
+function createRouteAction(action: "zoom" | "edit" | "delete", icon: HTMLElementTagNameMap["calcite-action"]["icon"], text: string) {
     const element = document.createElement("calcite-action");
     element.slot = "actions-end";
     element.icon = icon;
@@ -167,7 +175,7 @@ async function populateExistingRoutes(selectedItems = selectedRouteNames()) {
     existingRoutesLyr.removeAll();
     routeBufferLyr.removeAll();
 
-    const list = document.getElementById("existing-routes");
+    const list = getElement("existing-routes", "calcite-list");
     list.loading = true;
     try {
         const results = await uamLyr.queryFeatures({
@@ -194,10 +202,10 @@ async function populateExistingRoutes(selectedItems = selectedRouteNames()) {
                 createRouteAction("edit", "pencil", "Edit route"),
                 createRouteAction("delete", "trash", "Delete route")
             );
-            items.push(item);
+            items.push({ item, routeName });
         }
-        list.replaceChildren(...items);
-        await Promise.all(items.filter((item) => item.selected).map((item) => setRouteVisibility(item.label, true)));
+        list.replaceChildren(...items.map(({ item }) => item));
+        await Promise.all(items.filter(({ item }) => item.selected).map(({ routeName }) => setRouteVisibility(routeName, true)));
     } catch (error) {
         console.error("Could not load the existing routes:", error);
         notify("danger", "Could not load routes", errorMessage(error));
@@ -206,12 +214,12 @@ async function populateExistingRoutes(selectedItems = selectedRouteNames()) {
     }
 }
 
-function findRouteGraphic(routeName) {
+function findRouteGraphic(routeName: string) {
     return existingRoutesLyr.graphics.find((graphic) => graphic.attributes.route_name === routeName);
 }
 
 // Resolves when the route is drawn (or removed). Concurrent requests for one route share a load.
-function setRouteVisibility(routeName, selected) {
+function setRouteVisibility(routeName: string, selected: boolean) {
     if (!selected) {
         pendingRoutes.delete(routeName);
         for (const layer of [existingRoutesLyr, routeBufferLyr]) {
@@ -222,8 +230,9 @@ function setRouteVisibility(routeName, selected) {
     if (findRouteGraphic(routeName)) {
         return Promise.resolve();
     }
-    if (pendingRoutes.has(routeName)) {
-        return pendingRoutes.get(routeName).request;
+    const pending = pendingRoutes.get(routeName);
+    if (pending) {
+        return pending.request;
     }
     const token = {};
     const request = loadRoute(routeName, token).finally(() => {
@@ -235,7 +244,7 @@ function setRouteVisibility(routeName, selected) {
     return request;
 }
 
-async function loadRoute(routeName, token) {
+async function loadRoute(routeName: string, token: object) {
     try {
         const results = await uamLyr.queryFeatures({
             where: routeNameWhere(routeName),
@@ -261,7 +270,12 @@ async function loadRoute(routeName, token) {
 
         const route = new Polyline({
             hasZ: true,
-            paths: [results.features.map(({ geometry }) => [geometry.x, geometry.y, geometry.z])],
+            paths: [results.features.map(({ geometry }) => {
+                if (geometry?.type !== "point") {
+                    throw new Error("A saved route contains a waypoint without point geometry.");
+                }
+                return geometry.z == null ? [geometry.x, geometry.y] : [geometry.x, geometry.y, geometry.z];
+            })],
             spatialReference: mapView.spatialReference
         });
 
@@ -298,11 +312,13 @@ async function loadRoute(routeName, token) {
                 content: popupText,
                 actions: [
                     {
+                        type: "button",
                         title: "Edit Route",
                         id: "edit-attributes",
                         icon: "pencil"
                     },
                     {
+                        type: "button",
                         title: "Delete Route",
                         id: "delete-route",
                         icon: "trash"
@@ -324,8 +340,12 @@ async function loadRoute(routeName, token) {
     }
 }
 
-function createRouteBuffer(routeGraphic) {
-    const buffer = bufferOperator.bufferExecute(routeGraphic.geometry, 0.3, { unit: "nautical-miles" });
+function createRouteBuffer(routeGraphic: InstanceType<typeof Graphic>) {
+    const { geometry } = routeGraphic;
+    if (!geometry) {
+        throw new Error("Cannot buffer a route without geometry.");
+    }
+    const buffer = bufferOperator.bufferExecute(geometry, 0.3, { unit: "nautical-miles" });
     if (!buffer) {
         throw new Error("Could not calculate the route protection buffer.");
     }

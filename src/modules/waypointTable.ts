@@ -2,20 +2,27 @@
  * Copyright (c) 2024. Cobec Consulting Incorporated
  *******************************************************************************/
 
-// Waypoints are { x, y, z, ref } with x/y in Web Mercator meters and z in meters.
+// x/y are in Web Mercator meters; z is in meters.
+export interface Waypoint {
+    x: number;
+    y: number;
+    z: number;
+    ref: string;
+    ready?: Promise<unknown>;
+}
 
 export const FEET_PER_METER = 3.281;
 const ORIGIN_SHIFT = 20037508.342789244;
 const MAX_MERCATOR_LATITUDE = 85.05112878;
 
-export function toLngLat(x, y) {
+export function toLngLat(x: number, y: number): [number, number] {
     return [
         x / ORIGIN_SHIFT * 180,
         Math.atan(Math.exp(y / ORIGIN_SHIFT * Math.PI)) * 360 / Math.PI - 90
     ];
 }
 
-export function toXY(longitude, latitude) {
+export function toXY(longitude: number, latitude: number): [number, number] {
     return [
         longitude * ORIGIN_SHIFT / 180,
         Math.log(Math.tan((90 + latitude) * Math.PI / 360)) * ORIGIN_SHIFT / Math.PI
@@ -33,38 +40,46 @@ const rowActions = [
     { op: "up", text: "Move up", icon: "chevron-up" },
     { op: "down", text: "Move down", icon: "chevron-down" },
     { op: "delete", text: "Delete waypoint", icon: "trash" }
-];
+] as const;
 
 export class WaypointTable {
-    constructor(table, { onChange, emptyText = "No waypoints" }) {
+    private table: HTMLTableElement;
+    private onChange: (change: "values" | "structure") => void;
+    private emptyText: string;
+    private points: Waypoint[] = [];
+    private editable = false;
+    private deferredRender = false;
+
+    constructor(table: HTMLTableElement, { onChange, emptyText = "No waypoints" }: {
+        onChange: WaypointTable["onChange"];
+        emptyText?: string;
+    }) {
         this.table = table;
         this.onChange = onChange;
         this.emptyText = emptyText;
-        this.points = [];
-        this.editable = false;
-        this.deferredRender = false;
 
         table.addEventListener("input", (event) => this.handleInput(event));
         table.addEventListener("keydown", (event) => {
-            if (event.key === "Enter" && event.target.closest?.("td[data-field]")) {
+            if (event.key === "Enter" && event.target instanceof HTMLElement && event.target.closest("td[data-field]")) {
                 event.preventDefault();
                 event.target.blur();
             }
         });
         table.addEventListener("focusout", (event) => {
-            if (this.deferredRender && !table.contains(event.relatedTarget)) {
+            if (this.deferredRender && !(event.relatedTarget instanceof Node && table.contains(event.relatedTarget))) {
                 this.render();
             }
         });
         table.addEventListener("click", (event) => {
-            const item = event.target.closest?.("calcite-dropdown-item[data-op]");
-            if (item && !item.disabled) {
-                this.applyRowAction(Number(item.closest("tr").dataset.index), item.dataset.op);
+            const item = event.target instanceof Element
+                && event.target.closest<HTMLElementTagNameMap["calcite-dropdown-item"]>("calcite-dropdown-item[data-op]");
+            if (item && !item.disabled && item.dataset.op) {
+                this.applyRowAction(Number(item.closest("tr")?.dataset.index), item.dataset.op);
             }
         });
     }
 
-    setPoints(points, { editable = false, emptyText = this.emptyText } = {}) {
+    setPoints(points: Waypoint[], { editable = false, emptyText = this.emptyText } = {}) {
         this.points = points;
         this.editable = editable;
         this.emptyText = emptyText;
@@ -98,11 +113,11 @@ export class WaypointTable {
         tbody.replaceChildren(...this.points.map((point, index) => this.createRow(point, index)));
     }
 
-    createRow(point, index) {
+    createRow(point: Waypoint, index: number) {
         const row = document.createElement("tr");
-        row.dataset.index = index;
+        row.dataset.index = String(index);
         const [longitude, latitude] = toLngLat(point.x, point.y);
-        row.insertCell().textContent = index + 1;
+        row.insertCell().textContent = String(index + 1);
         for (const [field, value] of [
             ["lon", longitude.toFixed(6)],
             ["lat", latitude.toFixed(6)],
@@ -125,7 +140,7 @@ export class WaypointTable {
         return row;
     }
 
-    createRowMenu(index) {
+    createRowMenu(index: number) {
         const dropdown = document.createElement("calcite-dropdown");
         dropdown.overlayPositioning = "fixed";
         dropdown.placement = "bottom-end";
@@ -152,7 +167,7 @@ export class WaypointTable {
         return dropdown;
     }
 
-    applyRowAction(index, op) {
+    applyRowAction(index: number, op: string) {
         const points = this.points;
         if (op === "insert") {
             points.splice(index + 1, 0, insertedPoint(points, index));
@@ -169,12 +184,15 @@ export class WaypointTable {
         this.onChange("structure");
     }
 
-    handleInput(event) {
-        const cell = event.target.closest?.("td[data-field]");
+    handleInput(event: Event) {
+        const cell = event.target instanceof Element && event.target.closest<HTMLTableCellElement>("td[data-field]");
         if (!cell) {
             return;
         }
-        const point = this.points[Number(cell.parentElement.dataset.index)];
+        const point = this.points[Number(cell.parentElement?.dataset.index)];
+        if (!point) {
+            throw new Error("The edited table row has no matching waypoint.");
+        }
         const field = cell.dataset.field;
         const text = cell.textContent.trim();
         if (field === "ref") {
@@ -183,6 +201,9 @@ export class WaypointTable {
             return;
         }
 
+        if (field !== "lon" && field !== "lat" && field !== "alt") {
+            throw new Error(`Unknown waypoint field: ${field}.`);
+        }
         const { min, max, message } = fields[field];
         const value = Number(text);
         const valid = text !== "" && Number.isFinite(value) && value >= min && value <= max;
@@ -207,7 +228,7 @@ export class WaypointTable {
     }
 }
 
-function insertedPoint(points, index) {
+function insertedPoint(points: Waypoint[], index: number): Waypoint {
     const current = points[index];
     const next = points[index + 1] ?? (index > 0
         ? extend(current, points[index - 1])
@@ -220,6 +241,6 @@ function insertedPoint(points, index) {
     };
 }
 
-function extend(point, previous) {
+function extend(point: Waypoint, previous: Waypoint) {
     return { x: 2 * point.x - previous.x, y: 2 * point.y - previous.y, z: point.z };
 }
