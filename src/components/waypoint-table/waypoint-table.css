@@ -1,0 +1,47 @@
+/*******************************************************************************
+ * Copyright (c) 2024. Cobec Consulting Incorporated
+ ******************************************************************************/
+
+.waypoint-table {
+  width: 100%;
+}
+
+.waypoint-table td {
+  text-align: center;
+  border: 1px solid black;
+}
+
+.waypoint-table.editable td:has(.waypoint-input) {
+  cursor: text;
+  background-color: var(--calcite-color-foreground-2);
+}
+
+.waypoint-table .waypoint-input {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 0;
+  border: none;
+  font: inherit;
+  text-align: center;
+  color: inherit;
+  background: transparent;
+}
+
+.waypoint-table .waypoint-input:focus {
+  outline: none;
+}
+
+.waypoint-table td.invalid {
+  outline: 2px solid var(--calcite-color-status-danger);
+  outline-offset: -2px;
+  background-color: rgba(214, 42, 42, 0.25);
+}
+
+.waypoint-table td.empty {
+  padding: 12px;
+  color: var(--calcite-color-text-3);
+}
+
+.waypoint-table:not(.editable) .row-actions {
+  display: none;
+}

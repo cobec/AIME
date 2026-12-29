@@ -1,0 +1,24 @@
+/*******************************************************************************
+ * Copyright (c) 2024. Cobec Consulting Incorporated
+ ******************************************************************************/
+
+.route-details .edit-form {
+  margin: 5px;
+  display: flex;
+  justify-content: space-between;
+  flex-direction: column;
+}
+
+.route-details .waypoint-list {
+  border: 1px solid black;
+  overflow-x: hidden;
+}
+
+.route-details .button-row {
+  display: flex;
+  justify-content: space-between;
+}
+
+.route-details .button-row calcite-button {
+  margin: 5px;
+}

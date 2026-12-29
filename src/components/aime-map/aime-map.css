@@ -1,0 +1,35 @@
+/*******************************************************************************
+ * Copyright (c) 2024. Cobec Consulting Incorporated
+ ******************************************************************************/
+
+.map-area .map-views {
+  position: relative;
+  padding: 0;
+  margin: 0;
+  height: 100%;
+  width: 100%;
+}
+
+.map-views arcgis-map,
+.map-views arcgis-scene {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.map-views .inactive-view {
+  display: none;
+}
+
+.map-views .activating-view {
+  visibility: hidden;
+}
+
+.view-switch-button {
+  border: none;
+}
+
+.map-area .elevation-profile {
+  width: 100%;
+}

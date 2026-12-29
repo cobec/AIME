@@ -1,0 +1,13 @@
+/*******************************************************************************
+ * Copyright (c) 2024. Cobec Consulting Incorporated
+ ******************************************************************************/
+
+.filter-field-dropdown {
+  margin-bottom: 5px;
+}
+
+.filter-switch {
+  margin-right: 0px;
+  margin-left: auto;
+  padding-top: 12px;
+}

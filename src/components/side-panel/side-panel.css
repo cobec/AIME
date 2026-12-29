@@ -1,0 +1,8 @@
+/*******************************************************************************
+ * Copyright (c) 2024. Cobec Consulting Incorporated
+ ******************************************************************************/
+
+.side-panel {
+  --calcite-shell-panel-min-width: 280px;
+  --calcite-shell-panel-max-width: 520px;
+}

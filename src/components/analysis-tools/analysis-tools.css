@@ -1,0 +1,7 @@
+/*******************************************************************************
+ * Copyright (c) 2024. Cobec Consulting Incorporated
+ ******************************************************************************/
+
+.analysis-tools calcite-list-item calcite-icon[slot="content-start"] {
+  color: var(--calcite-color-brand);
+}
