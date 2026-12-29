@@ -1,0 +1,329 @@
+<!--~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+  ~ Copyright (c) 2024. Cobec Consulting Incorporated
+  ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~-->
+
+<!DOCTYPE html>
+
+<html lang="en">
+
+    <head>
+
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+
+        <title>Low Altitude Drone Routing System (LADRS)</title>
+
+        <!--Custom CSS File-->
+        <link rel="stylesheet" type="text/css" href="css/style.css" />
+
+        <!--ESRI Calcite Design CSS CDN-->
+        <script type="module" src="https://js.arcgis.com/calcite-components/2.10.1/calcite.esm.js"></script>
+        <link rel="stylesheet" type="text/css" href="https://js.arcgis.com/calcite-components/2.10.1/calcite.css" />
+        <link id="arcgis-maps-sdk-theme-dark" rel="stylesheet" href="https://js.arcgis.com/4.30/esri/themes/dark/main.css" />
+        <link rel="stylesheet" href="https://js.arcgis.com/4.30/esri/themes/dark/main.css" />
+
+        <!--[if IE<9]
+            <link rel="stylesheet" href="css.style.css">
+        <![endIf]-->
+    </head>
+
+    <body class="calcite-mode-dark">
+
+        <!--The base component for the entire application-->
+        <calcite-shell>
+            <calcite-navigation slot="header">
+                <calcite-navigation-logo slot="logo" href="https://www.cobec.com/aam" target="_blank" thumbnail="media/air_mobility.png" heading="AAM Integration Mapping and Evaluation" description="powered by Cobec Consulting Inc."></calcite-navigation-logo>
+                <calcite-menu slot="content-end" label="AIME Tools Menu">
+                    <calcite-menu-item text="Routes" href="routes.html"></calcite-menu-item>
+                    <calcite-menu-item text="Airspace"></calcite-menu-item>
+                    <calcite-menu-item text="Environmental"></calcite-menu-item>
+                </calcite-menu>
+                <calcite-navigation-user id="userId" slot="user" full-name="" username=""></calcite-navigation-user>
+            </calcite-navigation>
+            <!-- <div id="header-title" slot="header"> -->
+                <!-- <img src="media/air_mobility.png" alt="Cobec Air Mobility" id="logo"> -->
+                <!--Application Header Title-->
+                <!-- <h2>Low Altitude Drone Routing System (LADRS)</h2>
+                <div style="position: absolute; right: 10px; top: 0px; z-index: 10;">
+                    <div id="search-div"></div> -->
+                    <!-- <calcite-dropdown id="menu">
+                        <calcite-button slot="trigger" icon-start="hamburger" appearance="transparent" kind="neutral" scale="1"></calcite-button>
+                        <calcite-dropdown-group>
+                            <calcite-dropdown-item icon-start="web" href="https://www.supernal.aero/" target="_blank">Supernal Official Website</calcite-dropdown-item>
+                        </calcite-dropdown-group>
+                    </calcite-dropdown> -->
+                <!-- </div>
+            </div> -->
+
+            <!--Left Side Panel-->
+            <calcite-shell-panel slot="panel-start" id="panel-start" width-scale="m" collapsed>
+                <calcite-action-bar slot="action-bar" expanded>
+                    <calcite-action text="Map Contents" icon="map-contents"></calcite-action>
+                    <calcite-action text="Routes" icon="conditional-rules-path"></calcite-action>
+                    <calcite-action text="Vertiports" icon="pins"></calcite-action>
+                    <calcite-action text="AAM Fixes" icon="triangle"></calcite-action>
+                    <calcite-action text="Analysis Tools" icon="hammer"></calcite-action>
+                </calcite-action-bar>
+                <calcite-panel heading="Map Contents" id="panel" closable closed>
+                    <div id="map-content">
+                        <div id="layer-list"></div>
+                    </div>
+                    
+                    <div id="routes-container">
+                        <calcite-action text="Create Route" icon="line" text-enabled alignment="center" appearance="transparent" scale="m" id="create-route"></calcite-action>
+
+                        <div id="existing-routes-list">
+                            <calcite-list id="existing-routes" filter-enabled loading selection-mode="multiple" selection-appearance="icon"></calcite-list>
+                        </div>
+                    </div>
+                    
+                    <div id="vertiports-container">
+                        <div id="vertiport-editor"></div>
+                        <calcite-action text="Create Vertiport" icon="pin-plus" text-enabled alignment="center" appearance="transparent" scale="m" id="create-vertiport"></calcite-action>
+                        
+                        <div id="vertiport-edit-form"></div>
+
+                        <calcite-button id="vertiport-popover-button" width="full">Vertiport Editor Tips</calcite-button>
+                        <calcite-popover heading="Editor Widget Tips" label="Editor Widget Tips" reference-element="vertiport-popover-button" auto-close>
+                            <ul>
+                                <li>If the 'New Feature' button is disabled, ensure the Vertiports layer is turned on and zoomed in to be visible</li>
+                                <li>[tab] to enable precise latitude/longitude input</li>
+                                <li>[enter] once to confirm the precise values</li>
+                                <li>[enter] again to confirm feature placement</li>
+                            </ul>
+                        </calcite-popover>
+                    </div>
+
+                    <div id="aam-fixes-container">
+                        <div id="aam-fix-editor"></div>
+                        <calcite-action text="Create Fix" icon="pin-plus" text-enabled alignment="center" appearance="transparent" scale="m" id="create-fix"></calcite-action>
+                        
+                        <div id="fix-edit-form"></div>
+    
+                        <calcite-button id="fix-popover-button" width="full">Fix Editor Tips</calcite-button>
+                        <calcite-popover heading="Editor Widget Tips" label="Editor Widget Tips" reference-element="fix-popover-button" auto-close>
+                            <ul>
+                                <li>If the 'New Feature' button is disabled, ensure the AAM Fix layer is turned on and zoomed in to be visible</li>
+                                <li>[tab] to enable precise latitude/longitude input</li>
+                                <li>[enter] once to confirm the precise values</li>
+                                <li>[enter] again to confirm feature placement</li>
+                                <li>If you receive the following error: <span><i>'Edits could not be saved: Cannot insert duplicate key'</i></span>, the chosen fix name already exists and cannot be duplicated</li>
+                            </ul>
+                        </calcite-popover>
+                    </div>
+
+                    <div id="analysis-tools-container">
+                        <calcite-action text="Airspace Cross-Section" icon="slice" text-enabled alignment="center" appearance="transparent" scale="m" id="create-cross-section"></calcite-action>
+                    </div>
+
+                </calcite-panel>
+
+                <!-- <calcite-panel> -->
+                    <!--Map Contents Group-->
+                    <!-- <calcite-block collapsible heading="Map Contents" id="map-contents">
+                        <calcite-icon slot="icon" scale="s" icon="map-contents"></calcite-icon>
+                        <div id="layer-list"></div>
+                    </calcite-block> -->
+
+                    <!--Create New and Existing Routes Group-->
+                    <!-- <calcite-block collapsible heading="Routes" id="routes-container">
+                        <calcite-icon slot="icon" scale="s" icon="conditional-rules-path"></calcite-icon>
+                        <calcite-action text="Create Route" icon="line" text-enabled alignment="center" appearance="transparent" scale="m" id="create-route"></calcite-action>
+
+                        <div id="existing-routes-list">
+                            <calcite-list id="existing-routes" filter-enabled loading selection-mode="multiple" selection-appearance="icon"> -->
+                                <!--Auto Generated in main.js-->
+                            <!-- </calcite-list>
+                        </div>
+                    </calcite-block> -->
+
+                    <!--Vertiports Group-->
+                    <!-- <calcite-block collapsible heading="Vertiports" id="vertiports-container">
+                        <calcite-icon slot="icon" scale="s" icon="pins"></calcite-icon>
+                        <div id="vertiport-editor"></div>
+                        <calcite-action text="Create Vertiport" icon="pin-plus" text-enabled alignment="center" appearance="transparent" scale="m" id="create-vertiport"></calcite-action>
+                        
+                        <div id="vertiport-edit-form"></div>
+
+                        <calcite-button id="vertiport-popover-button" width="full">Vertiport Editor Tips</calcite-button>
+                        <calcite-popover heading="Editor Widget Tips" label="Editor Widget Tips" reference-element="vertiport-popover-button" auto-close>
+                            <ul>
+                                <li>If the 'New Feature' button is disabled, ensure the Vertiports layer is turned on and zoomed in to be visible</li>
+                                <li>[tab] to enable precise latitude/longitude input</li>
+                                <li>[enter] once to confirm the precise values</li>
+                                <li>[enter] again to confirm feature placement</li>
+                            </ul>
+                        </calcite-popover>
+                    </calcite-block> -->
+
+                    <!--AAM Fixes Group-->
+                    <!-- <calcite-block collapsible heading="AAM Fixes" id="aam-fixes-container">
+                        <calcite-icon slot="icon" scale="s" icon="triangle"></calcite-icon>
+                        <div id="aam-fix-editor"></div>
+                        <calcite-action text="Create Fix" icon="pin-plus" text-enabled alignment="center" appearance="transparent" scale="m" id="create-fix"></calcite-action>
+                        
+                        <div id="fix-edit-form"></div>
+
+                        <calcite-button id="fix-popover-button" width="full">Fix Editor Tips</calcite-button>
+                        <calcite-popover heading="Editor Widget Tips" label="Editor Widget Tips" reference-element="fix-popover-button" auto-close>
+                            <ul>
+                                <li>If the 'New Feature' button is disabled, ensure the AAM Fix layer is turned on and zoomed in to be visible</li>
+                                <li>[tab] to enable precise latitude/longitude input</li>
+                                <li>[enter] once to confirm the precise values</li>
+                                <li>[enter] again to confirm feature placement</li>
+                                <li>If you receive the following error: <span><i>'Edits could not be saved: Cannot insert duplicate key'</i></span>, the chosen fix name already exists and cannot be duplicated</li>
+                            </ul>
+                        </calcite-popover>
+                    </calcite-block>
+                </calcite-panel> -->
+            </calcite-shell-panel>
+
+            <!--Main Map Area-->
+            <calcite-panel id="map-area">
+                <!--Map-->
+                <div id="view-div">
+
+                    <!--Measurements toolbar-->
+                    <div id="measurements-toolbar" class="esri-component esri-widget">
+                        <button id="distance-measure" class="esri-widget--button esri-interactive esri-icon-measure-line" title="Distance Measurements"></button>
+                        <button id="area-measure" class="esri-widget--button esri-interactive esri-icon-measure-area" title="Area Measurements"></button>
+                        <button id="clear-measure" class="esri-widget--button esri-interactive esri-icon-trash" title="Clear Measurements"></button>
+                    </div>
+                
+                </div>
+                
+                <!--Popup Color Picker Modal-->
+                <div id="color-picker-panel">
+                    <calcite-color-picker id="color-picker"></calcite-color-picker>
+                    <calcite-button id="confirm-color">Confirm Color</calcite-button>
+                    <calcite-button id="confirm-color-edit">Confirm Color</calcite-button>
+                </div>
+
+                <!--Route Creation Toolbar-->
+                <calcite-action-pad expand-disabled layout="horizontal" id="route-toolbar">
+                    <calcite-action text="Add" icon="plus" id="add-route-vertices" disabled></calcite-action>
+                    <calcite-action text="Cancel" icon="circle-disallowed" id="cancel-vertices"></calcite-action>
+                    <calcite-action text="Edit" icon="vertex-edit" id="edit-vertices" disabled></calcite-action>
+                    <calcite-action text="Complete" icon="line-check" id="complete-route" disabled></calcite-action>
+                    <calcite-action text="Save" icon="save" id="save" disabled></calcite-action>
+                </calcite-action-pad>
+
+                <!--Toolbar for 2D/3D Conversion Buttons-->
+                <div id="infoDiv">
+                    <input
+                        class="esri-component esri-widget--button esri-widget esri-interactive"
+                        type="button"
+                        id="btn3d"
+                        value="3D"
+                    />
+                    <input
+                        class="esri-component esri-widget--button esri-widget esri-interactive"
+                        type="button"
+                        id="btn2d"
+                        value="2D"
+                    />
+                </div>
+
+                <!--Not In Use-->
+                <!--Holds the Inset Version of 2D/3D View-->
+                <div id="inset-div"></div>
+
+                <!--Popup Modal for Route Attributes and Save-->
+                <calcite-modal aria-labelledby="modal-title" id="route-save-modal" outside-close-disabled close-button-disabled scale="s" width="s">
+                    <div slot="header" id="modal-title">
+                        Save As New Route
+                    </div>
+                    <div slot="content">
+                        <calcite-label>
+                            Route Name
+                            <calcite-input placeholder="Example: 'ORD to Chicago Downtown'" id="route-name"></calcite-input>
+                        </calcite-label>
+                        <calcite-label>
+                            Departing Facility
+                            <calcite-input id="route-dep"></calcite-input>
+                        </calcite-label>
+                        <calcite-label>
+                            Arriving Facility
+                            <calcite-input id="route-arr"></calcite-input>
+                        </calcite-label>
+                    </div>
+                    <calcite-button slot="primary" width="full" id="route-save">
+                        Save Route
+                    </calcite-button>
+                </calcite-modal>
+
+                <!--Container for X/Y/Z Coordinates Based on Pointer Location-->
+                <div id="pointer-coords"></div>
+
+                <!--Container for 2D Elevation Profile-->
+                <div id="elevation-profile" slot="footer"></div>
+
+                <!--Container for 3D Elevation Profile-->
+                <div id="elevation-profile3d" slot="footer"></div>
+
+            </calcite-panel>
+
+            <!--Right Side Panel-->
+            <calcite-shell-panel slot="panel-end" id="panel-end" width-scale="m">
+                <calcite-panel>
+                    <calcite-block id="right-panel-heading" heading="Select route on map"></calcite-block>
+                    <div id="features-widget" class="calcite-match-height"></div>
+                    <div id="edit-form">
+                        <calcite-button title="Open in new window" icon-start="launch-2" appearance="transparent" kind="neutral" id="right-panel-launch" scale="m" style="align-self: flex-end;"></calcite-button>
+                        <calcite-label>
+                            Route Name
+                            <calcite-input id="form-route-name" read-only name="route-name"></calcite-input>
+                        </calcite-label>
+                        <calcite-label>
+                            Departing From
+                            <calcite-input id="depart-fac" read-only name="departing-from"></calcite-input>
+                        </calcite-label>
+                        <calcite-label>
+                            Arriving At
+                            <calcite-input id="arrive-fac" read-only name="arriving-at"></calcite-input>
+                        </calcite-label>
+                        <calcite-label>
+                            Display Color
+                            <calcite-button alignment="start" appearance="transparent" kind="neutral" width="full" id="display-color-button" disabled></calcite-button>
+                            <calcite-color-picker id="display-color" style="display: none;"></calcite-input>
+                        </calcite-label>
+                    </div>
+                    <div id="waypoint-list">
+                        <!--Table for Selected Route Vertices-->
+                        <table id="waypoint-table" style="width: 100%;">
+                            <colgroup>
+                                <col span="1" style="width: 10%;">
+                                <col span="1" style="width: 22.5%;">
+                                <col span="1" style="width: 22.5%;">
+                                <col span="1" style="width: 20%;">
+                                <col span="1" style="width: 25%;">
+                            </colgroup>
+                            <thead>
+                                <tr>
+                                    <th></th>
+                                    <th>X</th>
+                                    <th>Y</th>
+                                    <th>Z</th>
+                                    <th>Ref ID</th>
+                                </tr>
+                            </thead>
+
+                            <tbody></tbody>
+                        </table>
+                    </div>
+                    <div id="button-row">
+                        <calcite-button id="cancel-edits" width="full" appearance="outline-fill">Cancel Edits</calcite-button>
+                        <calcite-button id="save-edits" width="full">Save Edits</calcite-button>
+                    </div>
+                </calcite-panel>
+            </calcite-shell-panel>
+        </calcite-shell>
+
+        <script src="lib/jquery-3.6.4.js"></script>
+        <script src="https://code.jquery.com/ui/1.10.4/jquery-ui.js"></script>
+        <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.core.min.js"></script>
+        <script src="https://js.arcgis.com/4.31/"></script>
+        <script type="module" src="js/main.js"></script>
+    </body>
+
+</html>

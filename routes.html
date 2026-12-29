@@ -1,0 +1,44 @@
+<!--~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+  ~ Copyright (c) 2024. Cobec Consulting Incorporated
+  ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~-->
+
+<!DOCTYPE html>
+
+<html lang="en">
+
+    <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+
+        <title>AIME Route Development</title>
+
+        <!--Custom CSS File-->
+        <link rel="stylesheet" type="text/css" href="css/style.css" />
+
+        <!--ESRI Calcite Design CSS CDN-->
+        <script type="module" src="https://js.arcgis.com/calcite-components/2.10.1/calcite.esm.js"></script>
+        <link rel="stylesheet" type="text/css" href="https://js.arcgis.com/calcite-components/2.10.1/calcite.css" />
+        <link id="arcgis-maps-sdk-theme-dark" rel="stylesheet" href="https://js.arcgis.com/4.30/esri/themes/dark/main.css" />
+        <link rel="stylesheet" href="https://js.arcgis.com/4.30/esri/themes/dark/main.css" />
+
+        <!--[if IE<9]
+            <link rel="stylesheet" href="css.style.css">
+        <![endIf]-->
+    </head>
+
+    <body class="calcite-mode-dark">
+        <calcite-shell>
+            <calcite-navigation slot="header">
+                <calcite-navigation-logo slot="logo" href="https://www.cobec.com/aam" target="_blank" thumbnail="media/air_mobility.png" heading="AAM Integration Mapping and Evaluation" description="powered by Cobec Consulting Inc."></calcite-navigation-logo>
+                <calcite-menu slot="content-end" label="AIME Tools Menu">
+                    <calcite-menu-item text="Home" href="index.html"></calcite-menu-item>
+                    <calcite-menu-item text="Airspace"></calcite-menu-item>
+                    <calcite-menu-item text="Environmental"></calcite-menu-item>
+                </calcite-menu>
+                <calcite-navigation-user id="userId" slot="user" full-name="" username=""></calcite-navigation-user>
+            </calcite-navigation>
+        </calcite-shell>
+    </body>
+
+
+</html>
