@@ -9,7 +9,7 @@ const [OAuthInfo, esriId] = await $arcgis.import([
 
 export async function authenticateUser() {
     const info = new OAuthInfo({
-        appId: "ewP4KhzNqP19llp8",
+        appId: "aKPEKesRDLD9a30U",
         portalUrl: "https://cobec.maps.arcgis.com",
         authNamespace: "portal_oauth_inline",
         flowType: "auto",
