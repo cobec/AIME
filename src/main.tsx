@@ -5,6 +5,10 @@
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { BrowserRouter } from 'react-router-dom'
+// Global component styles, including the calcite-mode-dark tokens. The packages import these as
+// side effects, which the production build drops, so import them explicitly.
+import '@esri/calcite-components/main.css'
+import '@arcgis/map-components/main.css'
 import './index.css'
 import App from './App.tsx'
 

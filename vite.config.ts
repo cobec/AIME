@@ -14,5 +14,7 @@ export default defineConfig({
   },
   build: {
     target: 'es2023',
+    // Keep CSS light-dark() as-is (Calcite's calcite-mode-dark relies on it); lowering it breaks dark mode.
+    cssTarget: ['chrome123', 'edge123', 'firefox120', 'safari17.5'],
   },
 })
