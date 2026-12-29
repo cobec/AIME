@@ -49,68 +49,77 @@
             </div> -->
 
             <!--Left Side Panel-->
-            <calcite-shell-panel slot="panel-start" id="panel-start" width="m" collapsed>
+            <calcite-shell-panel slot="panel-start" id="panel-start" width="m" resizable collapsed>
                 <calcite-action-bar slot="action-bar" expanded>
-                    <calcite-action text="Map Contents" icon="map-contents"></calcite-action>
-                    <calcite-action text="Routes" icon="conditional-rules-path"></calcite-action>
-                    <calcite-action text="Vertiports" icon="pins"></calcite-action>
-                    <calcite-action text="AAM Fixes" icon="triangle"></calcite-action>
-                    <calcite-action text="Analysis Tools" icon="hammer"></calcite-action>
+                    <calcite-action-group>
+                        <calcite-action text="Map Contents" icon="layers" data-section="map-content" data-description="Turn layers on or off, view legends, and filter features."></calcite-action>
+                    </calcite-action-group>
+                    <calcite-action-group>
+                        <calcite-action text="Routes" icon="conditional-rules-path" data-section="routes-container" data-description="Draw new drone routes and manage saved ones."></calcite-action>
+                        <calcite-action text="Vertiports" icon="pins" data-section="vertiports-container" data-description="Add and edit vertiport locations."></calcite-action>
+                        <calcite-action text="AAM Fixes" icon="triangle" data-section="aam-fixes-container" data-description="Add and edit advanced air mobility fixes."></calcite-action>
+                    </calcite-action-group>
+                    <calcite-action-group>
+                        <calcite-action text="Analysis Tools" icon="analysis" data-section="analysis-tools-container" data-description="Analyze airspace and flight traffic."></calcite-action>
+                    </calcite-action-group>
                 </calcite-action-bar>
                 <calcite-panel heading="Map Contents" id="panel" closable closed>
-                    <div id="map-content">
-                        <arcgis-layer-list id="layer-list" reference-element="view-div"></arcgis-layer-list>
-                    </div>
-                    
-                    <div id="routes-container">
-                        <calcite-action text="Create Route" icon="line" text-enabled alignment="center" appearance="transparent" scale="m" id="create-route"></calcite-action>
+                    <section id="map-content" class="panel-section" hidden>
+                        <arcgis-layer-list id="layer-list" reference-element="view-div" show-filter filter-placeholder="Search layers" min-filter-items="1" visibility-appearance="checkbox"></arcgis-layer-list>
+                    </section>
 
-                        <div id="existing-routes-list">
-                            <calcite-list id="existing-routes" filter-enabled loading selection-mode="multiple" selection-appearance="icon"></calcite-list>
+                    <section id="routes-container" class="panel-section" hidden>
+                        <div class="section-intro">
+                            <calcite-button id="create-route" icon-start="line" width="full">Create route</calcite-button>
+                            <p id="create-route-hint" class="section-hint">Click points on the 2D map to draw a route, then double-click to finish.</p>
+                            <p id="create-route-3d-hint" class="section-hint" hidden>
+                                <calcite-icon icon="information" scale="s"></calcite-icon>
+                                Switch to the 2D view to draw a route.
+                            </p>
                         </div>
-                    </div>
-                    
-                    <div id="vertiports-container">
-                        <div id="vertiport-editor"></div>
-                        <calcite-action text="Create Vertiport" icon="pin-plus" text-enabled alignment="center" appearance="transparent" scale="m" id="create-vertiport"></calcite-action>
-                        
-                        <arcgis-editor id="vertiport-edit-form" reference-element="view-div" hide-settings-menu></arcgis-editor>
+                        <calcite-block heading="Saved routes" description="Check a route to show it on the map." icon-start="list" expanded>
+                            <calcite-list id="existing-routes" label="Saved routes" filter-enabled filter-placeholder="Search routes" loading selection-mode="multiple" selection-appearance="icon"></calcite-list>
+                        </calcite-block>
+                    </section>
 
-                        <calcite-button id="vertiport-popover-button" width="full">Vertiport Editor Tips</calcite-button>
-                        <calcite-popover heading="Editor Widget Tips" label="Editor Widget Tips" reference-element="vertiport-popover-button" auto-close>
-                            <ul>
-                                <li>If the 'New Feature' button is disabled, ensure the Vertiports layer is turned on and zoomed in to be visible</li>
-                                <li>[tab] to enable precise latitude/longitude input</li>
-                                <li>[enter] once to confirm the precise values</li>
-                                <li>[enter] again to confirm feature placement</li>
+                    <section id="vertiports-container" class="panel-section" hidden>
+                        <div class="section-intro">
+                            <calcite-button id="create-vertiport" icon-start="pin-plus" width="full">Create vertiport</calcite-button>
+                        </div>
+                        <arcgis-editor id="vertiport-edit-form" reference-element="view-div" hide-settings-menu hidden></arcgis-editor>
+                        <calcite-block heading="Editor tips" icon-start="lightbulb" expandable>
+                            <ul class="tips-list">
+                                <li>If <strong>New Feature</strong> is disabled, turn on the Vertiports layer and zoom in until it's visible.</li>
+                                <li>Press <kbd>Tab</kbd> to enter a precise latitude and longitude.</li>
+                                <li>Press <kbd>Enter</kbd> once to confirm the values, then again to place the feature.</li>
                             </ul>
-                        </calcite-popover>
-                    </div>
+                        </calcite-block>
+                    </section>
 
-                    <div id="aam-fixes-container">
-                        <div id="aam-fix-editor"></div>
-                        <calcite-action text="Create Fix" icon="pin-plus" text-enabled alignment="center" appearance="transparent" scale="m" id="create-fix"></calcite-action>
-                        
-                        <arcgis-editor id="fix-edit-form" reference-element="view-div" hide-settings-menu></arcgis-editor>
-    
-                        <calcite-button id="fix-popover-button" width="full">Fix Editor Tips</calcite-button>
-                        <calcite-popover heading="Editor Widget Tips" label="Editor Widget Tips" reference-element="fix-popover-button" auto-close>
-                            <ul>
-                                <li>If the 'New Feature' button is disabled, ensure the AAM Fix layer is turned on and zoomed in to be visible</li>
-                                <li>[tab] to enable precise latitude/longitude input</li>
-                                <li>[enter] once to confirm the precise values</li>
-                                <li>[enter] again to confirm feature placement</li>
-                                <li>If you receive the following error: <span><i>'Edits could not be saved: Cannot insert duplicate key'</i></span>, the chosen fix name already exists and cannot be duplicated</li>
+                    <section id="aam-fixes-container" class="panel-section" hidden>
+                        <div class="section-intro">
+                            <calcite-button id="create-fix" icon-start="pin-plus" width="full">Create fix</calcite-button>
+                        </div>
+                        <arcgis-editor id="fix-edit-form" reference-element="view-div" hide-settings-menu hidden></arcgis-editor>
+                        <calcite-block heading="Editor tips" icon-start="lightbulb" expandable>
+                            <ul class="tips-list">
+                                <li>If <strong>New Feature</strong> is disabled, turn on the AAM Fixes layer and zoom in until it's visible.</li>
+                                <li>Press <kbd>Tab</kbd> to enter a precise latitude and longitude.</li>
+                                <li>Press <kbd>Enter</kbd> once to confirm the values, then again to place the feature.</li>
+                                <li><em>Cannot insert duplicate key</em> means a fix with that name already exists. Choose a different name.</li>
                             </ul>
-                        </calcite-popover>
-                    </div>
+                        </calcite-block>
+                    </section>
 
-                    <div id="analysis-tools-container">
-                        <calcite-action text="Airspace Cross-Section" icon="slice" text-enabled alignment="center" appearance="transparent" scale="m" id="create-cross-section"></calcite-action>
-                    </div>
-
+                    <section id="analysis-tools-container" class="panel-section" hidden>
+                        <calcite-list label="Analysis tools" selection-mode="none">
+                            <calcite-list-item id="create-cross-section" label="Airspace cross-section" description="Draw a window through the airspace in 3D and export the intersecting flights to Excel.">
+                                <calcite-icon slot="content-start" icon="slice" scale="m"></calcite-icon>
+                                <calcite-icon slot="content-end" icon="chevron-right" scale="s"></calcite-icon>
+                            </calcite-list-item>
+                        </calcite-list>
+                    </section>
                 </calcite-panel>
-
             </calcite-shell-panel>
 
             <!--Main Map Area-->
@@ -143,24 +152,25 @@
                     </arcgis-scene>
                 </div>
                 
-                <!--Popup Color Picker Modal-->
+                <!--Popup Color Picker for Editing an Existing Route-->
                 <div id="color-picker-panel">
                     <calcite-color-picker id="color-picker"></calcite-color-picker>
-                    <calcite-button id="confirm-color">Confirm Color</calcite-button>
                     <calcite-button id="confirm-color-edit">Confirm Color</calcite-button>
                 </div>
 
                 <!--Route Creation Toolbar-->
-                <calcite-action-bar expand-toggle-disabled layout="horizontal" id="route-toolbar">
-                    <calcite-action text="Add" icon="plus" id="add-route-vertices" disabled></calcite-action>
-                    <calcite-action text="Cancel" icon="circle-disallowed" id="cancel-vertices"></calcite-action>
-                    <calcite-action text="Edit" icon="vertex-edit" id="edit-vertices" disabled></calcite-action>
-                    <calcite-action text="Complete" icon="line-check" id="complete-route" disabled></calcite-action>
-                    <calcite-action text="Save" icon="save" id="save" disabled></calcite-action>
-                </calcite-action-bar>
+                <div id="route-toolbar" hidden>
+                    <calcite-action-bar expand-toggle-disabled layout="horizontal">
+                        <calcite-action text="Undo" icon="undo" id="undo-vertex" disabled></calcite-action>
+                        <calcite-action text="Finish" icon="line-check" id="complete-route" disabled></calcite-action>
+                        <calcite-action text="Save" icon="save" id="save" hidden></calcite-action>
+                        <calcite-action text="Cancel" icon="x" id="cancel-vertices"></calcite-action>
+                    </calcite-action-bar>
+                    <div id="route-hint"></div>
+                </div>
 
                 <!--Popup Dialog for Route Attributes and Save-->
-                <calcite-dialog heading="Save As New Route" id="route-save-modal" outside-close-disabled close-disabled scale="s" width="s">
+                <calcite-dialog heading="Save As New Route" id="route-save-modal" outside-close-disabled modal scale="s" width="s">
                     <div>
                         <calcite-label>
                             Route Name
@@ -175,8 +185,15 @@
                             Arriving Facility
                             <calcite-input-text id="route-arr"></calcite-input-text>
                         </calcite-label>
+                        <calcite-label>
+                            Display Color
+                            <calcite-color-picker id="route-color" scale="s" channels-disabled saved-disabled></calcite-color-picker>
+                        </calcite-label>
                     </div>
-                    <calcite-button slot="footer-end" width="full" id="route-save">
+                    <calcite-button slot="footer-end" appearance="outline" kind="neutral" id="route-save-cancel">
+                        Keep Editing
+                    </calcite-button>
+                    <calcite-button slot="footer-end" id="route-save">
                         Save Route
                     </calcite-button>
                 </calcite-dialog>
@@ -196,13 +213,11 @@
 
             </calcite-panel>
 
-            <!--Right Side Panel-->
-            <calcite-shell-panel slot="panel-end" id="panel-end" width="m">
-                <calcite-panel>
-                    <calcite-block id="right-panel-heading" heading="Select route on map"></calcite-block>
-                    <div id="features-widget" class="calcite-match-height"></div>
+            <!--Right Side Panel (shown while a route is selected, drawn, or edited)-->
+            <calcite-shell-panel slot="panel-end" id="panel-end" width="m" hidden>
+                <calcite-panel id="route-details-panel" heading="Route details" closable>
+                    <calcite-action slot="header-actions-end" title="Open in new window" text="Open in new window" icon="launch-2" id="right-panel-launch"></calcite-action>
                     <div id="edit-form">
-                        <calcite-button title="Open in new window" icon-start="launch-2" appearance="transparent" kind="neutral" id="right-panel-launch" scale="m" style="align-self: flex-end;"></calcite-button>
                         <calcite-label>
                             Route Name
                             <calcite-input-text id="form-route-name" read-only name="route-name"></calcite-input-text>
@@ -224,27 +239,21 @@
                     <div id="waypoint-list">
                         <!--Table for Selected Route Vertices-->
                         <table id="waypoint-table" style="width: 100%;">
-                            <colgroup>
-                                <col span="1" style="width: 10%;">
-                                <col span="1" style="width: 22.5%;">
-                                <col span="1" style="width: 22.5%;">
-                                <col span="1" style="width: 20%;">
-                                <col span="1" style="width: 25%;">
-                            </colgroup>
                             <thead>
                                 <tr>
-                                    <th></th>
-                                    <th>X</th>
-                                    <th>Y</th>
-                                    <th>Z</th>
+                                    <th>#</th>
+                                    <th>Lon</th>
+                                    <th>Lat</th>
+                                    <th>Alt (ft)</th>
                                     <th>Ref ID</th>
+                                    <th class="row-actions"><span class="visually-hidden">Actions</span></th>
                                 </tr>
                             </thead>
 
                             <tbody></tbody>
                         </table>
                     </div>
-                    <div id="button-row">
+                    <div id="button-row" hidden>
                         <calcite-button id="cancel-edits" width="full" appearance="outline-fill">Cancel Edits</calcite-button>
                         <calcite-button id="save-edits" width="full">Save Edits</calcite-button>
                     </div>

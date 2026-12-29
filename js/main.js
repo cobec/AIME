@@ -6,6 +6,8 @@ import { map, layers, graphicsLayers } from "./modules/layers.js";
 import { mapElement, mapView, sceneElement, sceneReady } from "./modules/mapConfiguration.js";
 import { elevationProfile, elevationProfile3D, setProfileChartVisible } from "./modules/elevationProfile.js";
 import * as routing from "./modules/routing.js";
+import { notify, confirmAction, errorMessage } from "./modules/notifications.js";
+import { WaypointTable, toLngLat } from "./modules/waypointTable.js";
 
 const [Graphic, uniqueValues, SketchViewModel, Polyline, Point, Basemap, GraphicsLayer] = await $arcgis.import([
     "@arcgis/core/Graphic.js",
@@ -242,7 +244,7 @@ function initializeApplication() {
                         item.panel = {
                             icon: "legend",
                             content: createLayerLegend(item.layer),
-                            open: true
+                            open: false
                         };
                     }
         };
@@ -368,6 +370,10 @@ function initializeApplication() {
                 return;
             }
             switchingView = true;
+            if (!(await leaveCurrentRoute())) {
+                switchingView = false;
+                return;
+            }
             nextElement.classList.add("activating-view");
             nextElement.classList.remove("inactive-view");
             try {
@@ -375,7 +381,6 @@ function initializeApplication() {
                 const nextView = is3D ? await sceneReady : mapView;
                 await useMeasurement();
                 await activeViewElement.closePopup();
-                deactivateSketch();
                 nextView.viewpoint = activeView.viewpoint.clone();
 
                 map.basemap = is3D ? new Basemap({
@@ -398,7 +403,9 @@ function initializeApplication() {
                 setProfileChartVisible(targetProfile, !sourceProfile.hideChart);
                 nextElement.append(measurementsToolbar);
                 layerList.referenceElement = nextElement;
-                document.getElementById("create-route").hidden = is3D;
+                document.getElementById("create-route").disabled = is3D;
+                document.getElementById("create-route-hint").hidden = is3D;
+                document.getElementById("create-route-3d-hint").hidden = !is3D;
                 activeViewElement = nextElement;
                 activeView = nextView;
             } catch (error) {
@@ -507,18 +514,6 @@ function initializeApplication() {
 
         //#endregion
 
-        let multipointVertices = [],
-            userLineColor,
-            routePoints = [];
-
-        //#region Select Routes for Visibility
-
-        document.getElementById("existing-routes").addEventListener("calciteListItemSelect", (event) => {
-            routing.setRouteVisibility(event.target.label, event.target.selected);
-        });
-
-        //#endregion
-   
         //#region Airspace Cross-Section
         const airspaceWindow = new GraphicsLayer({
             title: "Airspace Window"
@@ -538,15 +533,21 @@ function initializeApplication() {
             tooltipOptions: { enabled: true },
             labelOptions: { enabled: true }
         });
-        $("#create-cross-section").on("click", () => {
+        $("#create-cross-section").on("click", async () => {
+            if (activeViewElement !== sceneElement) {
+                await switchView(sceneElement);
+            }
             if (activeViewElement === sceneElement) {
                 windowSketch.hidden = false;
             }
         });
         windowSketch.addEventListener("arcgisCreate", ({ detail }) => {
             if (detail.state === "complete") {
-                intersectingFlights(detail.graphic.geometry).catch((error) => {
+                intersectingFlights(detail.graphic.geometry).then((count) => {
+                    notify("success", "Cross-section exported", `${count} intersecting flight${count === 1 ? "" : "s"} saved to intersecting_flights.xlsx.`);
+                }, (error) => {
                     console.error("Could not calculate the airspace cross-section:", error);
+                    notify("danger", "Could not calculate the cross-section", errorMessage(error));
                 });
             }
         });
@@ -577,6 +578,7 @@ function initializeApplication() {
             XLSX.utils.book_append_sheet(workbook, worksheet, "Intersecting Flight");
 
             XLSX.writeFile(workbook, "intersecting_flights.xlsx");
+            return intersectingFlights.length;
         }
 
         async function querySWIM(query) {
@@ -613,12 +615,11 @@ function initializeApplication() {
 
         //#endregion
 
-        //#region Create New Route
-   
+        //#region Fix and Vertiport Forms
+
         // Open Fix Creator Widget
         $("#create-fix").on("click", () => {
-            $("#fix-edit-form").css("display", "contents");
-            $("#fix-popover-button").css("display", "block");
+            document.getElementById("fix-edit-form").hidden = false;
             mapElement.closePopup();
         });
 
@@ -627,365 +628,651 @@ function initializeApplication() {
 
         // Open Vertiport Creator Widget
         $("#create-vertiport").on("click", () => {
-            $("#vertiport-edit-form").css("display", "contents");
-            $("#vertiport-popover-button").css("display", "block");
+            document.getElementById("vertiport-edit-form").hidden = false;
             mapElement.closePopup();
         });
 
         // Close Vertiport Creator Widget
         // logic for when a fix is created or some way to reset the dropdown and hide the widget
+        //#endregion
 
-        // Open Route Creator Toolbar and Color Picker
-        $("#create-route").on("click", () => {
-            $("#route-toolbar").css("display", "block");
-            $("#color-picker-panel").css("display", "grid");
-            $("#confirm-color").css("display", "block");
-            multipointVertices = [];
-            elevationProfile.geometry = null;
-            setProfileChartVisible(elevationProfile, true);
-            $("#waypoint-list").css("display", "none");
-            mapElement.closePopup();
+        //#region Route Workflow
+
+        // session.mode is one of:
+        //   "none"  - no route is active and the details panel is hidden
+        //   "view"  - an existing route is selected and shown read-only
+        //   "draw"  - a new route line is being sketched on the map
+        //   "draft" - the new line is complete but unsaved; it can be reshaped and saved
+        //   "edit"  - an existing route is being reshaped and its attributes edited
+        const session = {
+            mode: "none",
+            points: [],
+            redo: [],
+            graphic: undefined,
+            color: undefined,
+            dirty: false,
+            reshape: undefined
+        };
+        let routePanelPoppedOut = false;
+
+        const routeList = document.getElementById("existing-routes");
+        const routePanel = document.getElementById("panel-end");
+        const routeDetailsPanel = document.getElementById("route-details-panel");
+        const routeToolbar = document.getElementById("route-toolbar");
+        const routeHint = document.getElementById("route-hint");
+        const undoButton = document.getElementById("undo-vertex");
+        const finishButton = document.getElementById("complete-route");
+        const saveDraftButton = document.getElementById("save");
+        const saveDialog = document.getElementById("route-save-modal");
+        const routeNameInput = document.getElementById("route-name");
+        const routeDepInput = document.getElementById("route-dep");
+        const routeArrInput = document.getElementById("route-arr");
+        const routeColorPicker = document.getElementById("route-color");
+        const routeColors = ["#00C5FF", "#FF9F1C", "#7BD389", "#FF5C8A", "#FFE066", "#B388FF"];
+
+        const waypointTable = new WaypointTable(document.getElementById("waypoint-table"), {
+            onChange: handleTableChange
         });
 
-        // Confirm the selected line color
-        $("#confirm-color").on("click", () => {
-            $("#add-route-vertices")[0].disabled = false;
-            userLineColor = $("#color-picker")[0].value;
-            $("#color-picker-panel").css("display", "none"); 
-            $("#confirm-color").css("display", "none");
-        });
+        const snappingOptions = {
+            enabled: true,
+            featureSources: [navaidsLyr, fixesLyr, airportsLyr, vertiportsLyr, uamFixLyr].map((layer) => ({ layer, enabled: true }))
+        };
 
-        const pointSketchViewModel = new SketchViewModel({
+        const routeUpdateOptions = {
+            tool: "reshape",
+            enableZ: true,
+            enableScaling: false,
+            enableRotation: false,
+            toggleToolOnClick: false,
+            reshapeOptions: { shapeOperation: "none" }
+        };
+
+        function isCreating() {
+            return session.mode === "draw" || session.mode === "draft";
+        }
+
+        function draftSymbol(color) {
+            return { type: "simple-line", color, width: "3", style: "short-dash" };
+        }
+
+        function routePolyline(points) {
+            return new Polyline({
+                hasZ: true,
+                spatialReference: mapView.spatialReference,
+                paths: [points.map(({ x, y, z }) => [x, y, z])]
+            });
+        }
+
+        function setProfiles(geometry, visible) {
+            for (const profile of [elevationProfile, elevationProfile3D]) {
+                profile.geometry = geometry;
+                setProfileChartVisible(profile, visible);
+            }
+        }
+
+        function updateRouteUI() {
+            const { mode } = session;
+            const creating = isCreating();
+            const routeName = session.graphic?.attributes.route_name;
+
+            routePanel.hidden = mode === "none" || routePanelPoppedOut;
+            routeDetailsPanel.closed = false;
+            routeDetailsPanel.heading = creating ? "New route"
+                : mode === "edit" ? `Editing: ${routeName}`
+                : routeName ?? "Route details";
+            document.getElementById("edit-form").hidden = creating;
+            document.getElementById("button-row").hidden = mode !== "edit";
+            document.getElementById("display-color-button").disabled = mode !== "edit";
+            document.getElementById("depart-fac").readOnly = mode !== "edit";
+            document.getElementById("arrive-fac").readOnly = mode !== "edit";
+
+            routeToolbar.hidden = !creating;
+            undoButton.disabled = mode !== "draw" || !session.points.length;
+            finishButton.hidden = mode !== "draw";
+            finishButton.disabled = session.points.length < 2;
+            saveDraftButton.hidden = mode !== "draft";
+            routeHint.textContent = mode === "draw"
+                ? "Click the map to add waypoints. Double-click or press Enter to finish. Press Esc to cancel."
+                : "Drag vertices or edit the waypoint table, then click Save.";
+
+            // Popups would interrupt sketching and drop unsaved edits, so they're off while a route is being changed.
+            const popupsDisabled = mode !== "none" && mode !== "view";
+            mapElement.popupDisabled = popupsDisabled;
+            sceneElement.popupDisabled = popupsDisabled;
+
+            updatePopupContent();
+        }
+
+        function refreshWaypoints() {
+            waypointTable.render();
+            setProfiles(session.points.length >= 2 ? routePolyline(session.points) : null, true);
+            updateRouteUI();
+        }
+
+        function handleTableChange() {
+            session.dirty = true;
+            if (session.reshape) {
+                applyPointsToReshapeGraphic();
+            }
+            setProfiles(routePolyline(session.points), true);
+            updateRouteUI();
+        }
+
+        //#endregion
+
+        //#region Waypoint Lookups
+
+        const referenceSources = [
+            [fixesLyr, "FIX_ID"],
+            [navaidsLyr, "NAV_ID"],
+            [airportsLyr, "ARPT_ID"],
+            [vertiportsLyr, "Name"],
+            [uamFixLyr, "fix_id"]
+        ];
+
+        // Returns the ID of the first fix, NAVAID, airport, vertiport, or AAM fix within 50 ft of the point.
+        async function findReferenceId(geometry) {
+            const query = {
+                geometry,
+                distance: 50,
+                units: "feet",
+                spatialRelationship: "intersects",
+                returnGeometry: false
+            };
+            const results = await Promise.allSettled(
+                referenceSources.map(([layer, field]) => layer.queryFeatures({ ...query, outFields: [field] }))
+            );
+            for (const [index, result] of results.entries()) {
+                const [layer, field] = referenceSources[index];
+                if (result.status === "rejected") {
+                    console.warn(`Could not search ${layer.title} for a waypoint reference:`, result.reason);
+                } else if (result.value.features.length) {
+                    return result.value.features[0].attributes[field] ?? "";
+                }
+            }
+            return "";
+        }
+
+        function createWaypoint([x, y, z], { queryElevation }) {
+            const point = { x, y, z: z ?? 0, ref: "" };
+            const geometry = new Point({ x, y, spatialReference: mapView.spatialReference });
+            let elevationChanged = false;
+            point.ready = Promise.all([
+                queryElevation && map.ground.queryElevation(geometry).then((result) => {
+                    point.z = result.geometry.z;
+                    elevationChanged = true;
+                }),
+                findReferenceId(geometry).then((ref) => {
+                    point.ref ||= ref;
+                })
+            ]).catch((error) => {
+                console.error("Could not look up waypoint elevation or reference:", error);
+            }).finally(() => {
+                if (session.points.includes(point)) {
+                    // A slow lookup can finish after the draft line was built; keep the line's elevation in sync.
+                    if (elevationChanged && session.reshape && !session.reshape.syncing) {
+                        applyPointsToReshapeGraphic();
+                    }
+                    refreshWaypoints();
+                }
+            });
+            return point;
+        }
+
+        function samePosition(point, [x, y]) {
+            return Math.abs(point.x - x) < 1e-6 && Math.abs(point.y - y) < 1e-6;
+        }
+
+        function positionKey({ x, y }) {
+            return `${x.toFixed(3)},${y.toFixed(3)}`;
+        }
+
+        // Matches the waypoints to a sketched path in place, keeping each waypoint's reference ID and elevation.
+        function alignPoints(path, { useZ, restore }) {
+            const points = session.points;
+            if (path.length === points.length) {
+                path.forEach(([x, y, z], index) => {
+                    Object.assign(points[index], { x, y }, useZ && z != null ? { z } : {});
+                });
+                return;
+            }
+            const aligned = [];
+            let next = 0;
+            for (const coordinates of path) {
+                let match = next;
+                while (match < points.length && !samePosition(points[match], coordinates)) {
+                    match++;
+                }
+                if (match < points.length) {
+                    aligned.push(points[match]);
+                    next = match + 1;
+                } else {
+                    const [x, y] = coordinates;
+                    aligned.push(restore?.get(positionKey({ x, y })) ?? createWaypoint(coordinates, { queryElevation: !useZ }));
+                }
+            }
+            points.splice(0, points.length, ...aligned);
+        }
+
+        //#endregion
+
+        //#region Create New Route
+
+        const drawSketch = new SketchViewModel({
             layer: pointGraphicsLyr,
             view: mapView,
-            pointSymbol: {
-                type: "simple-marker",
-                style: "circle",
-                color: "blue",
-                size: "8px"
-            },
-            snappingOptions: {
-                enabled: true,
-                featureSources: [
-                    { layer: navaidsLyr, enabled: true },
-                    { layer: fixesLyr, enabled: true },
-                    { layer: airportsLyr, enabled: true },
-                    { layer: vertiportsLyr, enabled: true },
-                    { layer: uamFixLyr, enabled: true }
-                ]
-            },
+            updateOnGraphicClick: false,
+            snappingOptions,
             labelOptions: { enabled: true },
             tooltipOptions: { enabled: true }
         });
 
-        // Start adding route vertices
-        $("#add-route-vertices").on("click", () => {
+        drawSketch.on("create", (event) => {
+            if (session.mode !== "draw") {
+                return;
+            }
+            const info = event.toolEventInfo;
+            if (info?.type === "vertex-add") {
+                const index = info.vertices?.[0]?.vertexIndex ?? session.points.length;
+                session.points.length = Math.min(session.points.length, index);
+                session.redo = [];
+                session.points.push(...info.added.map((coordinates) => createWaypoint(coordinates, { queryElevation: true })));
+                refreshWaypoints();
+            } else if (event.state === "complete") {
+                completeDrawing(event.graphic);
+            } else if (event.state === "cancel") {
+                // Esc inside the map cancels the sketch. If the user keeps the route, continue as a draft.
+                cancelRouteCreation().then((discarded) => {
+                    if (!discarded && session.mode === "draw") {
+                        startDraft();
+                    }
+                });
+            }
+        });
+
+        // The SketchViewModel only reports undo/redo, so mirror its vertex stack here.
+        drawSketch.on("undo", () => {
+            if (session.mode === "draw" && session.points.length) {
+                session.redo.push(session.points.pop());
+                refreshWaypoints();
+            }
+        });
+
+        drawSketch.on("redo", () => {
+            if (session.mode === "draw" && session.redo.length) {
+                session.points.push(session.redo.pop());
+                refreshWaypoints();
+            }
+        });
+
+        async function startRouteCreation() {
+            if (activeViewElement !== mapElement || isCreating()) {
+                return;
+            }
+            if (!(await leaveCurrentRoute())) {
+                return;
+            }
+            await activeViewElement.closePopup();
+            Object.assign(session, {
+                mode: "draw",
+                points: [],
+                redo: [],
+                graphic: undefined,
+                dirty: false,
+                color: routeColors[routeList.querySelectorAll("calcite-list-item").length % routeColors.length]
+            });
+            drawSketch.polylineSymbol = draftSymbol(session.color);
+            waypointTable.setPoints(session.points, { emptyText: "Click the map to add waypoints." });
+            setProfiles(null, true);
+            updateRouteUI();
             mapView.focus();
-            pointSketchViewModel.create("multipoint", { hasZ: true });
-            $("#add-route-vertices")[0].disabled = true;
-        });
+            drawSketch.create("polyline", { hasZ: true });
+        }
 
-        function addRouteWaypoint(point) {
-            routePoints.push(point);
-            routing.nextTableRow(point);
-            if (routePoints.length >= 2) {
-                routing.drawPrelimPath(routePoints.map((waypoint) => waypoint.slice(0, 3)), userLineColor);
-                document.getElementById("complete-route").disabled = false;
+        function finishDrawing() {
+            if (session.mode !== "draw") {
+                return;
+            }
+            if (session.points.length < 2) {
+                notify("warning", "Add at least two waypoints", "Click the map to add another waypoint before finishing.");
+                return;
+            }
+            drawSketch.complete();
+        }
+
+        function undoWaypoint() {
+            if (session.mode === "draw" && drawSketch.canUndo()) {
+                drawSketch.undo();
             }
         }
 
-        // After add vertices is clicked, the sketch view model becomes active and starts creating a multipoint collection
-        pointSketchViewModel.on("create", (e) => {
-            console.log(e);
-            if (e.state == "complete") {
-                console.log("complete feature");
-            } else if (e.state == "start") {
-                $("#waypoint-table tbody tr").remove();
-                
-                let graphic = new Point({
-                    x: e.toolEventInfo.vertices[0].coordinates[0],
-                    y: e.toolEventInfo.vertices[0].coordinates[1],
-                    spatialReference: mapView.spatialReference
-                });
-
-                map.ground.queryElevation(graphic)
-                    .then((elevation) => {
-                        let query = {
-                            geometry: graphic,
-                            distance: 50,
-                            units: "feet",
-                            spatialRelationship: "intersects",
-                            outFields: ["*"],
-                            returnGeometry: false
-                        };
-
-                        let promises = [
-                            fixesLyr.queryFeatures(query),
-                            navaidsLyr.queryFeatures(query),
-                            airportsLyr.queryFeatures(query),
-                            vertiportsLyr.queryFeatures(query)
-                        ];
-
-                        Promise.all(promises)
-                            .then((results) => {
-                                let fixResults = results[0];
-                                let navResults = results[1];
-                                let aptResults = results[2];
-                                let vrtResults = results[3];
-
-                                let vert_id = "";
-
-                                if (fixResults.features.length > 0) {
-                                    vert_id = fixResults.features[0].attributes.FIX_ID;
-                                } else if (navResults.features.length > 0) {
-                                    vert_id = navResults.features[0].attributes.NAV_ID;
-                                } else if (aptResults.features.length > 0) {
-                                    vert_id = aptResults.features[0].attributes.ARPT_ID;
-                                } else if (vrtResults.features.length > 0) {
-                                    vert_id = vrtResults.features[0].attributes.Name;
-                                }
-
-                                let point = [e.toolEventInfo.added[0][0], e.toolEventInfo.added[0][1], elevation.geometry.z, vert_id];
-
-                                addRouteWaypoint(point);
-                            }).catch((error)  => {
-                                console.error("Error querying layers:", error);
-                            });
-                    }).catch((error) => {
-                        console.error("Error querying elevation:", error);
-                    });
-
-                $("#waypoint-list").css("display", "block");
-            } else if (e.state == "active") {
-                if (e.toolEventInfo.type == "vertex-add") {
-
-                    let graphic = new Point({
-                        x: e.toolEventInfo.vertices[0].coordinates[0],
-                        y: e.toolEventInfo.vertices[0].coordinates[1],
-                        spatialReference: mapView.spatialReference
-                    });
-
-                    map.ground.queryElevation(graphic)
-                        .then((elevation) => {
-                            let query = {
-                                geometry: graphic,
-                                distance: 50,
-                                units: "feet",
-                                spatialRelationship: "intersects",
-                                outFields: ["*"],
-                                returnGeometry: false
-                            };
-
-                            let promises = [
-                                fixesLyr.queryFeatures(query),
-                                navaidsLyr.queryFeatures(query),
-                                airportsLyr.queryFeatures(query),
-                                uamFixLyr.queryFeatures(query)
-                            ];
-    
-                            Promise.all(promises)
-                                .then((results) => {
-                                    let fixResults = results[0];
-                                    let navResults = results[1];
-                                    let aptResults = results[2];
-                                    let uamFixResults = results[3];
-    
-                                    let vert_id = "";
-    
-                                    if (fixResults.features.length > 0) {
-                                        vert_id = fixResults.features[0].attributes.FIX_ID;
-                                    } else if (navResults.features.length > 0) {
-                                        vert_id = navResults.features[0].attributes.NAV_ID;
-                                    } else if (aptResults.features.length > 0) {
-                                        vert_id = aptResults.features[0].attributes.ARPT_ID;
-                                    } else if (uamFixResults.features.length > 0) {
-                                        vert_id = uamFixResults.features[0].attributes.fix_id;
-                                    }
-    
-                                    let point = [e.toolEventInfo.added[0][0], e.toolEventInfo.added[0][1], elevation.geometry.z, vert_id];
-    
-                                    addRouteWaypoint(point);
-                                }).catch((error)  => {
-                                    console.error("Error querying layers:", error);
-                                });
-                        }).catch((error) => {
-                            console.error("Error querying elevation:", error);
-                        });
-
-                }
+        async function completeDrawing(graphic) {
+            pointGraphicsLyr.removeAll();
+            alignPoints(graphic?.geometry?.paths?.[0] ?? [], { useZ: false });
+            if (session.points.length < 2) {
+                notify("warning", "Add at least two waypoints", "A route needs a start and an end. Start drawing again.");
+                session.points.length = 0;
+                refreshWaypoints();
+                drawSketch.create("polyline", { hasZ: true });
+                return;
             }
-        });
-
-        $("#waypoint-table").on("input", (e) => {
-            if (e.target.cellIndex == 3) {
-                // Check if z-values are non-negative numbers
-                // true = green & false = red
-                if (!isNaN(e.target.innerHTML) && parseFloat(e.target.innerHTML) >= 0) {
-                    e.target.bgColor = "#C6EFCE";
-                } else {
-                    e.target.bgColor = "#FFC7CE";
-                }
-            } else if (e.target.cellIndex == 2) {
-                // Check if y-values are numbers between -90 and 90
-                // true = green & false = red
-                if (!isNaN(e.target.innerHTML) && (parseFloat(e.target.innerHTML) >= -90 && parseFloat(e.target.innerHTML) <= 90)) {
-                    e.target.bgColor = "#C6EFCE";
-                } else {
-                    e.target.bgColor = "#FFC7CE";
-                }
-            } else if (e.target.cellIndex == 1) {
-                // Check if x-values are numbers between -180 and 180
-                // true = green & false = red
-                if (!isNaN(e.target.innerHTML) && (parseFloat(e.target.innerHTML) >= -180 && parseFloat(e.target.innerHTML) <= 180)) {
-                    e.target.bgColor = "#C6EFCE";
-                } else {
-                    e.target.bgColor = "#FFC7CE";
-                }
-            }
-
-            let table = document.getElementById("waypoint-table"),
-                rows = table.getElementsByTagName("tr"),
-                newPoints = [],
-                newVertices = [],
-                i, j, cells;
-            
-            for (i=0, j=rows.length; i<j; ++i) {
-                cells = rows[i].getElementsByTagName("td");
-                if (!cells.length) {
-                    continue;
-                }
-
-                let long = cells[1].innerHTML,
-                    lat = cells[2].innerHTML,
-                    alt = cells[3].innerHTML,
-                    nav = cells[4].innerHTML;
-
-                let point = new Point({
-                    latitude: lat,
-                    longitude: long,
-                    z: alt/3.281,
-                    spatialReference: 3857
-                });
-
-                let coord = [point.x, point.y, point.z];
-                let routePoint = [point.x, point.y, point.z, nav];
-
-                newVertices.push(coord);
-                newPoints.push(routePoint);
-            }
-
-            routePoints = newPoints;
-            multipointVertices = newVertices;
-
-            console.log(routePoints, multipointVertices);
-
-            let polyline = new Polyline({
-                hasZ: true,
-                spatialReference: mapView.spatialReference,
-                paths: multipointVertices
-            });
-
-            const graphic = new Graphic({
-                geometry: polyline,
-                symbol: {
-                    type: "simple-line",
-                    color: userLineColor,
-                    width: "3",
-                    style: "short-dash"
-                }
-            });
-
-            drawPath(multipointVertices);
-
-            elevationProfile.geometry = graphic.geometry;
-        });
-
-        function drawPath (vertices) {
-            mapView.graphics.removeAll();
-
-            let polyline = new Polyline({
-                hasZ: true,
-                spatialReference: mapView.spatialReference,
-                paths: vertices
-            });
-
-            const graphic = new Graphic({
-                geometry: polyline,
-                symbol: {
-                    type: "simple-line",
-                    color: userLineColor,
-                    width: "3",
-                    style: "short-dash"
-                }
-            });
-
-            mapView.graphics.add(graphic);
-            elevationProfile.geometry = graphic.geometry;
+            await startDraft();
         }
 
-        $("#complete-route").on("click", (e) => {
-            e.currentTarget.disabled = true;
-            pointSketchViewModel.complete();
-            $("#save")[0].disabled = false;
-            $("#edit-vertices")[0].disabled = true;
+        async function startDraft() {
+            session.mode = "draft";
+            pointGraphicsLyr.removeAll();
+            updateRouteUI();
+            // Give pending elevation and Ref ID lookups a moment so the draft starts complete, but don't block on slow services.
+            await Promise.race([
+                Promise.all(session.points.map((point) => point.ready)),
+                new Promise((resolve) => setTimeout(resolve, 3000))
+            ]);
+            if (session.mode !== "draft") {
+                return;
+            }
+            waypointTable.setPoints(session.points, { editable: true });
+            const graphic = new Graphic({ geometry: routePolyline(session.points), symbol: draftSymbol(session.color) });
+            await startReshape(mapView, graphic);
+            openSaveDialog();
+        }
+
+        function autofill(input, value = "") {
+            if (!input.value || input.value === input.dataset.autofill) {
+                input.value = value;
+                input.dataset.autofill = value;
+            }
+        }
+
+        function warnInvalidWaypoints() {
+            if (!waypointTable.invalidCount) {
+                return false;
+            }
+            notify("warning", "Fix the highlighted waypoint values",
+                "Cells outlined in red have invalid values. Hover over a cell to see why.");
+            return true;
+        }
+
+        function openSaveDialog() {
+            if (session.mode !== "draft" || warnInvalidWaypoints()) {
+                return;
+            }
+            autofill(routeDepInput, session.points[0]?.ref);
+            autofill(routeArrInput, session.points.at(-1)?.ref);
+            routeColorPicker.value = session.color;
+            saveDialog.open = true;
+        }
+
+        function resetSaveDialog() {
+            for (const input of [routeNameInput, routeDepInput, routeArrInput]) {
+                input.value = "";
+                delete input.dataset.autofill;
+            }
+            routeNameInput.status = "idle";
+        }
+
+        function markRouteNameInvalid(message) {
+            routeNameInput.validationMessage = message;
+            routeNameInput.status = "invalid";
+            routeNameInput.setFocus?.();
+        }
+
+        routeNameInput.addEventListener("calciteInputTextInput", () => {
+            routeNameInput.status = "idle";
         });
 
-        // Open Save Route modal to enter attributes and push route to layer
-        $("#save").on("click", () => {
-            $("#route-save-modal")[0].open = true;
+        routeColorPicker.addEventListener("calciteColorPickerChange", () => {
+            if (!routeColorPicker.value) {
+                return;
+            }
+            session.color = routeColorPicker.value;
+            if (session.mode === "draft" && session.reshape) {
+                session.reshape.graphic.symbol = draftSymbol(session.color);
+            }
         });
 
-        $("#route-save").on("click", async (event) => {
+        document.getElementById("route-save-cancel").addEventListener("click", () => {
+            saveDialog.open = false;
+        });
+
+        document.getElementById("route-save").addEventListener("click", async (event) => {
             const button = event.currentTarget;
-            button.disabled = true;
+            const name = routeNameInput.value.trim();
+            if (button.loading || session.mode !== "draft") {
+                return;
+            }
+            if (!name) {
+                markRouteNameInvalid("Enter a route name.");
+                return;
+            }
+            if (warnInvalidWaypoints()) {
+                return;
+            }
+
+            button.loading = true;
             try {
-                await routing.saveNewRoute(routePoints, userLineColor);
-                pointSketchViewModel.cancel();
-                routePoints = [];
-                multipointVertices = [];
+                if (await routing.routeNameExists(name)) {
+                    markRouteNameInvalid(`A route named "${name}" already exists. Choose a different name.`);
+                    return;
+                }
+                await routing.saveNewRoute({
+                    name,
+                    departing: routeDepInput.value.trim(),
+                    arriving: routeArrInput.value.trim(),
+                    color: session.color,
+                    points: session.points.map(({ x, y, z, ref }) => [x, y, z, ref])
+                });
             } catch (error) {
                 console.error("Could not save the new route:", error);
+                notify("danger", "Could not save the route", errorMessage(error));
+                return;
             } finally {
-                button.disabled = false;
+                button.loading = false;
+            }
+
+            notify("success", `Route "${name}" saved`);
+            const visibleRoutes = [...routing.selectedRouteNames(), name];
+            endRouteCreation();
+            resetSaveDialog();
+            await routing.populateExistingRoutes(visibleRoutes);
+            const graphic = routing.findRouteGraphic(name);
+            if (graphic && session.mode === "none") {
+                showRouteDetails(graphic);
             }
         });
 
-        $("#cancel-vertices").on("click", () => {
-            cancelRouteCreation();
+        // Resolves true when the new route was discarded.
+        async function cancelRouteCreation({ confirm = true } = {}) {
+            if (!isCreating()) {
+                return true;
+            }
+            if (confirm && session.points.length >= 2) {
+                const discard = await confirmAction({
+                    heading: "Discard this route?",
+                    message: `The ${session.points.length} waypoints you've added will be lost.`,
+                    confirmLabel: "Discard route"
+                });
+                if (!discard) {
+                    return false;
+                }
+            }
+            endRouteCreation();
+            return true;
+        }
+
+        function endRouteCreation() {
+            Object.assign(session, { mode: "none", points: [], redo: [], dirty: false });
+            drawSketch.cancel();
+            endReshape();
+            pointGraphicsLyr.removeAll();
+            saveDialog.open = false;
+            waypointTable.setPoints(session.points);
+            setProfiles(null, false);
+            updateRouteUI();
+        }
+
+        $("#create-route").on("click", () => {
+            startRouteCreation().catch((error) => {
+                console.error("Could not start drawing a route:", error);
+                notify("danger", "Could not start drawing a route", errorMessage(error));
+            });
         });
+        $(undoButton).on("click", undoWaypoint);
+        $(finishButton).on("click", finishDrawing);
+        $(saveDraftButton).on("click", openSaveDialog);
+        $("#cancel-vertices").on("click", () => cancelRouteCreation());
 
-        function cancelRouteCreation () {
-            pointSketchViewModel.cancel();
-            multipointVertices = [];
-            routePoints = [];
+        //#endregion
 
-            $("#waypoint-table tbody tr").remove(); // remove table rows
-            $("#waypoint-list").css("display", "none"); // hide table
+        //#region Reshape Session (shared by new drafts and existing route edits)
 
-            // Reset route creation toolbar buttons and hide
-            $("#route-toolbar").css("display", "none");
-            $("#color-picker-panel").css("display", "none");
-            $("#save")[0].disabled = true;
-            $("#complete-route")[0].disabled = true;
-            $("#edit-vertices")[0].disabled = true;
+        async function startReshape(view, graphic) {
+            endReshape();
+            const sketch = new SketchViewModel({
+                view,
+                layer: routeEditGraphicLyr,
+                updateOnGraphicClick: false,
+                snappingOptions,
+                tooltipOptions: { enabled: true }
+            });
+            const reshape = { sketch, graphic, syncing: false, removed: new Map() };
+            const isCurrent = () => session.reshape === reshape && !reshape.syncing;
+            session.reshape = reshape;
+            routeEditGraphicLyr.add(graphic);
 
-            mapView.graphics.removeAll(); // remove incomplete route
-            elevationProfile.geometry = null;
-            setProfileChartVisible(elevationProfile, false);
+            sketch.on("update", ({ state, toolEventInfo }) => {
+                if (!isCurrent()) {
+                    return;
+                }
+                if (state === "complete") {
+                    // Clicking off the line ends the update; keep the route editable until Save or Cancel.
+                    keepReshapeActive(reshape);
+                } else if (["vertex-add", "vertex-remove", "reshape", "reshape-stop", "move", "move-stop"].includes(toolEventInfo?.type)) {
+                    syncPointsFromReshape(reshape, toolEventInfo);
+                }
+            });
+            sketch.on(["undo", "redo"], () => {
+                if (isCurrent()) {
+                    syncPointsFromReshape(reshape);
+                }
+            });
+            // The Delete key removes the whole graphic when no vertex is selected; put it back.
+            sketch.on("delete", () => {
+                if (session.reshape === reshape) {
+                    routeEditGraphicLyr.add(graphic);
+                    keepReshapeActive(reshape);
+                }
+            });
+
+            await sketch.update([graphic], routeUpdateOptions);
+        }
+
+        function keepReshapeActive(reshape) {
+            setTimeout(() => {
+                if (session.reshape === reshape && !reshape.sketch.updateGraphics.length) {
+                    reshape.sketch.update([reshape.graphic], routeUpdateOptions).catch((error) => {
+                        console.error("Could not resume route reshaping:", error);
+                    });
+                }
+            });
+        }
+
+        function syncPointsFromReshape(reshape, info) {
+            const path = reshape.graphic.geometry.paths[0];
+            const vertices = info?.vertices ?? [];
+            if (info?.type === "vertex-add") {
+                for (const { vertexIndex } of [...vertices].sort((a, b) => a.vertexIndex - b.vertexIndex)) {
+                    session.points.splice(vertexIndex, 0, createWaypoint(path[vertexIndex], { queryElevation: false }));
+                }
+            } else if (info?.type === "vertex-remove") {
+                for (const { vertexIndex } of [...vertices].sort((a, b) => b.vertexIndex - a.vertexIndex)) {
+                    const [removed] = session.points.splice(vertexIndex, 1);
+                    if (removed) {
+                        reshape.removed.set(positionKey(removed), removed);
+                    }
+                }
+            }
+            alignPoints(path, { useZ: true, restore: reshape.removed });
+            session.dirty = true;
+            refreshWaypoints();
+        }
+
+        function applyPointsToReshapeGraphic() {
+            const reshape = session.reshape;
+            reshape.syncing = true;
+            reshape.sketch.cancel();
+            reshape.graphic.geometry = routePolyline(session.points);
+            reshape.syncing = false;
+            keepReshapeActive(reshape);
+        }
+
+        function endReshape() {
+            const reshape = session.reshape;
+            if (!reshape) {
+                return;
+            }
+            session.reshape = undefined;
+            reshape.sketch.cancel();
+            reshape.sketch.destroy();
+            routeEditGraphicLyr.removeAll();
         }
 
         //#endregion
 
         //#region Select Existing Route
 
+        function showRouteDetails(graphic) {
+            endReshape();
+            const { attributes } = graphic;
+            Object.assign(session, {
+                mode: "view",
+                graphic,
+                dirty: false,
+                points: graphic.geometry.paths[0].map(([x, y, z], index) => ({
+                    x, y, z: z ?? 0, ref: attributes.navReference[index] ?? ""
+                }))
+            });
+            $("#form-route-name").val(attributes.route_name);
+            $("#depart-fac").val(attributes.departing_fac);
+            $("#arrive-fac").val(attributes.arriving_fac);
+            $("#color-picker").val(attributes.display_color);
+            $("#display-color").val(attributes.display_color);
+            $("#display-color-button").text(attributes.display_color);
+            waypointTable.setPoints(session.points);
+            setProfiles(graphic.geometry, true);
+            updateRouteUI();
+        }
+
+        function clearRouteDetails() {
+            endReshape();
+            Object.assign(session, { mode: "none", graphic: undefined, points: [], dirty: false });
+            waypointTable.setPoints(session.points);
+            setProfiles(null, false);
+            updateRouteUI();
+        }
+
+        // Ends whatever route activity is in progress, asking before discarding work. Resolves false if the user stays.
+        async function leaveCurrentRoute() {
+            if (session.mode === "edit") {
+                return cancelEdits();
+            }
+            if (isCreating()) {
+                return cancelRouteCreation();
+            }
+            return true;
+        }
+
         function bindRouteSelection(viewElement, view) {
             view.on("click", async (event) => {
+                if (viewElement !== activeViewElement || (session.mode !== "none" && session.mode !== "view")) {
+                    return;
+                }
                 try {
                     const { results } = await view.hitTest(event, { include: existingRoutesLyr });
                     const graphic = results.find((result) => result.type === "graphic")?.graphic;
-                    if (graphic && viewElement === activeViewElement) {
-                        deactivateSketch();
-                        selectExistingRoute(graphic);
+                    if (graphic && (session.mode === "none" || session.mode === "view")) {
+                        showRouteDetails(graphic);
                         await viewElement.openPopup({ features: [graphic] });
                     }
                 } catch (error) {
@@ -999,133 +1286,106 @@ function initializeApplication() {
             // Scene startup reports its own error.
         });
 
-        function selectExistingRoute(graphic) {
-            selectedFeatureForm(graphic.attributes);
-            selectedFeatureTable(graphic.geometry.paths[0], graphic.attributes.navReference);
-            for (const profile of [elevationProfile, elevationProfile3D]) {
-                profile.geometry = graphic.geometry;
-                setProfileChartVisible(profile, true);
+        routeList.addEventListener("calciteListItemSelect", async (event) => {
+            const item = event.target;
+            const routeName = item.label;
+            if (!item.selected && session.graphic?.attributes.route_name === routeName) {
+                if (!(await leaveCurrentRoute())) {
+                    item.selected = true;
+                    return;
+                }
+                clearRouteDetails();
+                await activeViewElement.closePopup();
+            }
+            await routing.setRouteVisibility(routeName, item.selected);
+        });
+
+        routeList.addEventListener("click", (event) => {
+            const action = event.target.closest?.("calcite-action[data-route-action]");
+            if (!action) {
+                return;
+            }
+            event.stopPropagation();
+            handleRouteListAction(action.closest("calcite-list-item"), action.dataset.routeAction).catch((error) => {
+                console.error("Route action failed:", error);
+                notify("danger", "Something went wrong", errorMessage(error));
+            });
+        });
+
+        async function handleRouteListAction(item, action) {
+            const routeName = item.label;
+            if (action === "delete") {
+                await deleteRouteWithConfirmation(routeName);
+                return;
             }
 
-            $("#right-panel-heading").css("display", "none");
-            $("#edit-form").css("display", "flex");
-            $("#waypoint-list").css("display", "block");
-
-            updatePopupContent();
-        }
-
-        function selectedFeatureForm(attributes) {
-            $("#form-route-name").val(attributes.route_name);
-            $("#depart-fac").val(attributes.departing_fac);
-            $("#arrive-fac").val(attributes.arriving_fac);
-            $("#color-picker").val(attributes.display_color);
-            $("#display-color").val(attributes.display_color);
-            $("#display-color-button").text(attributes.display_color);
-        }
-
-        function selectedFeatureTable (vertices, navReference) {
-            $("#waypoint-table tbody tr").remove();
-
-            for (let i=0; i<vertices.length; i++) {
-                let v = vertices[i];
-                let n = navReference[i];
-
-                let point = new Point({
-                    hasZ: true,
-                    spatialReference: { wkid: 3857 },
-                    x: v[0],
-                    y: v[1],
-                    z: v[2]
-                });
-
-                let nextRow = $("#waypoint-table tbody")[0].insertRow(-1);
-                let nextVert = nextRow.insertCell(0);
-                let nextX = nextRow.insertCell(1);
-                let nextY = nextRow.insertCell(2);
-                let nextZ = nextRow.insertCell(3);
-                let nextNav = nextRow.insertCell(4);
-        
-                nextVert.innerHTML = nextRow.rowIndex
-                nextX.innerHTML = point.longitude.toFixed(6);
-                nextX.setAttribute("contentEditable", "true");
-                nextY.innerHTML = point.latitude.toFixed(6);
-                nextY.setAttribute("contentEditable", "true");
-                nextZ.innerHTML = (v[2] * 3.281).toFixed(0);
-                nextZ.setAttribute("contentEditable", "true");
-                nextNav.innerHTML = n;
-                nextNav.setAttribute("contentEditable", "true");
+            item.selected = true;
+            await routing.setRouteVisibility(routeName, true);
+            const graphic = routing.findRouteGraphic(routeName);
+            if (!graphic) {
+                return;
             }
-        }
 
-        function updateSelectedFeatureTable (vertices, navReference, eventType) {
-            $("#waypoint-table tbody tr").remove();
-
-            if (eventType === "vertex-add") {
-                for (let i=0; i<vertices.length; i++) {
-                    let v = vertices[i];
-                    let n = navReference[i];
-    
-                    let point = new Point({
-                        hasZ: true,
-                        spatialReference: { wkid: 3857 },
-                        x: v[0],
-                        y: v[1],
-                        z: v[2]
-                    });
-    
-                    let nextRow = $("#waypoint-table tbody")[0].insertRow(-1);
-                    let nextVert = nextRow.insertCell(0);
-                    let nextX = nextRow.insertCell(1);
-                    let nextY = nextRow.insertCell(2);
-                    let nextZ = nextRow.insertCell(3);
-                    let nextNav = nextRow.insertCell(4);
-            
-                    nextVert.innerHTML = nextRow.rowIndex
-                    nextX.innerHTML = point.longitude.toFixed(6);
-                    nextX.setAttribute("contentEditable", "true");
-                    nextY.innerHTML = point.latitude.toFixed(6);
-                    nextY.setAttribute("contentEditable", "true");
-                    nextZ.innerHTML = (v[2] * 3.281).toFixed(0);
-                    nextZ.setAttribute("contentEditable", "true");
-                    nextNav.innerHTML = n;
-                    nextNav.setAttribute("contentEditable", "true");
+            if (action === "edit") {
+                await startEditing(graphic);
+            } else if (action === "zoom") {
+                if (session.graphic !== graphic) {
+                    if (!(await leaveCurrentRoute())) {
+                        return;
+                    }
+                    await activeViewElement.closePopup();
+                    showRouteDetails(graphic);
                 }
-            } else {
-                for (let i=0; i<vertices.length; i++) {
-                    let v = vertices[i];
-                    let n = navReference[i];
-    
-                    let point = new Point({
-                        hasZ: true,
-                        spatialReference: { wkid: 3857 },
-                        x: v[0],
-                        y: v[1],
-                        z: v[2]
-                    });
-    
-                    let nextRow = $("#waypoint-table tbody")[0].insertRow(-1);
-                    let nextVert = nextRow.insertCell(0);
-                    let nextX = nextRow.insertCell(1);
-                    let nextY = nextRow.insertCell(2);
-                    let nextZ = nextRow.insertCell(3);
-                    let nextNav = nextRow.insertCell(4);
-            
-                    nextVert.innerHTML = nextRow.rowIndex
-                    nextX.innerHTML = point.longitude.toFixed(6);
-                    nextX.setAttribute("contentEditable", "true");
-                    nextY.innerHTML = point.latitude.toFixed(6);
-                    nextY.setAttribute("contentEditable", "true");
-                    nextZ.innerHTML = (v[2] * 3.281).toFixed(0);
-                    nextZ.setAttribute("contentEditable", "true");
-                    nextNav.innerHTML = n;
-                    nextNav.setAttribute("contentEditable", "true");
-                }
+                await activeView.goTo(graphic.geometry.extent.clone().expand(1.5));
             }
         }
 
         //#endregion
 
         //#region Edit Existing Route
+
+        async function startEditing(graphic) {
+            if (session.mode === "edit" && session.graphic === graphic) {
+                return;
+            }
+            if (!(await leaveCurrentRoute())) {
+                return;
+            }
+            await activeViewElement.closePopup();
+            showRouteDetails(graphic);
+            session.mode = "edit";
+            waypointTable.setPoints(session.points, { editable: true });
+            updateRouteUI();
+
+            const editableGraphic = graphic.clone();
+            editableGraphic.geometry = routePolyline(session.points);
+            editableGraphic.symbol = {
+                type: "simple-line",
+                color: "cyan",
+                style: "dash",
+                width: "4px"
+            };
+            await startReshape(activeView, editableGraphic);
+        }
+
+        // Resolves true when the edits were discarded.
+        async function cancelEdits({ confirm = true } = {}) {
+            if (session.mode !== "edit") {
+                return true;
+            }
+            if (confirm && session.dirty) {
+                const discard = await confirmAction({
+                    heading: "Discard your changes?",
+                    message: `Unsaved changes to "${session.graphic.attributes.route_name}" will be lost.`,
+                    confirmLabel: "Discard changes"
+                });
+                if (!discard) {
+                    return false;
+                }
+            }
+            showRouteDetails(session.graphic);
+            return true;
+        }
 
         function bindRouteActions(viewElement) {
             const popup = viewElement.popupElement;
@@ -1135,12 +1395,13 @@ function initializeApplication() {
                     return;
                 }
                 if (detail.action.id === "edit-attributes") {
-                    editRouteAttributes(graphic).catch((error) => {
-                        deactivateSketch();
+                    startEditing(graphic).catch((error) => {
+                        clearRouteDetails();
                         console.error("Could not start editing the route:", error);
+                        notify("danger", "Could not start editing the route", errorMessage(error));
                     });
-                } else if (detail.action.id === "delete-route" && viewElement === mapElement) {
-                    routing.deleteRoute(graphic.attributes.route_name);
+                } else if (detail.action.id === "delete-route") {
+                    deleteRouteWithConfirmation(graphic.attributes.route_name);
                 }
             });
         }
@@ -1150,91 +1411,57 @@ function initializeApplication() {
             // Scene startup reports its own error.
         });
 
-        $("#cancel-edits").on("click", deactivateSketch);
+        $("#cancel-edits").on("click", () => cancelEdits());
 
-        $("#save-edits").on("click", async (event) => {
-            let table = document.getElementById("waypoint-table"),
-                rows = table.getElementsByTagName("tr"),
-                newVertices = [],
-                i, j, cells;
-
-            for (i=1, j=rows.length; i<j; ++i) {
-                cells = rows[i].getElementsByTagName("td");
-
-                let long = cells[1].innerHTML,
-                    lat = cells[2].innerHTML,
-                    alt = cells[3].innerHTML,
-                    nav = cells[4].innerHTML;
-                
-                let point = new Point({
-                    latitude: lat,
-                    longitude: long,
-                    z: alt/3.281,
-                    spatialReference: 4326
-                });
-    
-                let coord = [point.x, point.y, point.z, nav];
-    
-                newVertices.push(coord);
-            }
-
-            const button = event.currentTarget;
-            button.disabled = true;
-            try {
-                await routing.saveRouteEdits(newVertices);
-                deactivateSketch();
-            } catch (error) {
-                console.error("Could not save the route edits:", error);
-            } finally {
-                button.disabled = false;
-            }
-        });
-
-        let routeEditSketch;
-        const routeUpdateOptions = {
-            tool: "reshape",
-            enableZ: true,
-            enableScaling: false,
-            enableRotation: false,
-            toggleToolOnClick: false,
-            reshapeOptions: { shapeOperation: "none" }
-        };
-
-        function createRouteEditSketch(view, navReference) {
-            const sketch = new SketchViewModel({
-                view,
-                layer: routeEditGraphicLyr,
-                creationMode: "update",
-                updateOnGraphicClick: false
-            });
-            sketch.on("update", ({ state, graphics, toolEventInfo }) => {
-                if (state === "active" || state === "complete") {
-                    const geometry = graphics[0].geometry;
-                    elevationProfile.geometry = geometry;
-                    elevationProfile3D.geometry = geometry;
-                    if (state === "active" && toolEventInfo) {
-                        updateSelectedFeatureTable(geometry.paths[0], navReference, toolEventInfo.type);
-                    } else if (state === "complete") {
-                        selectedFeatureTable(geometry.paths[0], navReference);
-                    }
+        for (const input of [document.getElementById("depart-fac"), document.getElementById("arrive-fac")]) {
+            input.addEventListener("calciteInputTextInput", () => {
+                if (session.mode === "edit") {
+                    session.dirty = true;
                 }
             });
-            return sketch;
         }
 
-        function deactivateSketch() {
-            if (!routeEditSketch) {
+        $("#save-edits").on("click", async (event) => {
+            const button = event.currentTarget;
+            if (button.loading || session.mode !== "edit" || warnInvalidWaypoints()) {
                 return;
             }
-            routeEditSketch.cancel();
-            routeEditSketch.destroy();
-            routeEditSketch = undefined;
-            routeEditGraphicLyr.removeAll();
-            $("#button-row").hide();
-            $("#display-color-button")[0].disabled = true;
-            $("#depart-fac")[0].readOnly = true;
-            $("#arrive-fac")[0].readOnly = true;
-        }
+            const routeName = session.graphic.attributes.route_name;
+
+            button.loading = true;
+            try {
+                await routing.saveRouteEdits({
+                    name: routeName,
+                    departing: $("#depart-fac")[0].value,
+                    arriving: $("#arrive-fac")[0].value,
+                    color: $("#display-color")[0].value,
+                    points: session.points.map(({ x, y, z, ref }) => [...toLngLat(x, y), z, ref])
+                });
+            } catch (error) {
+                console.error("Could not save the route edits:", error);
+                notify("danger", `Could not save changes to "${routeName}"`, errorMessage(error));
+                return;
+            } finally {
+                button.loading = false;
+            }
+
+            notify("success", `Saved changes to "${routeName}"`);
+            endReshape();
+            session.mode = "view";
+            session.dirty = false;
+            waypointTable.setPoints(session.points);
+            updateRouteUI();
+
+            await routing.populateExistingRoutes();
+            const graphic = routing.findRouteGraphic(routeName);
+            if (session.mode === "view" && session.graphic?.attributes.route_name === routeName) {
+                if (graphic) {
+                    showRouteDetails(graphic);
+                } else {
+                    clearRouteDetails();
+                }
+            }
+        });
 
         $("#display-color-button").on("click", () => {
             $("#color-picker-panel").css("display", "grid");
@@ -1242,97 +1469,127 @@ function initializeApplication() {
         });
 
         $("#confirm-color-edit").on("click", () => {
-            console.log($("#color-picker")[0].value)
-            $("#display-color-button").text($("#color-picker")[0].value);
-            $("#display-color").val($("#color-picker")[0].value);
+            const color = $("#color-picker")[0].value;
+            $("#display-color-button").text(color);
+            $("#display-color").val(color);
             $("#color-picker-panel").css("display", "none");
             $("#confirm-color-edit").css("display", "none");
+            if (session.mode === "edit") {
+                session.dirty = true;
+            }
         });
 
-        async function editRouteAttributes(graphic) {
+        //#endregion
+
+        //#region Delete Route
+
+        async function deleteRouteWithConfirmation(routeName) {
+            const confirmed = await confirmAction({
+                heading: "Delete route?",
+                message: `"${routeName}" and all of its waypoints will be permanently deleted. This can't be undone.`,
+                confirmLabel: "Delete route"
+            });
+            if (!confirmed) {
+                return;
+            }
+            try {
+                await routing.deleteRoute(routeName);
+            } catch (error) {
+                console.error(`Could not delete route "${routeName}":`, error);
+                notify("danger", `Could not delete "${routeName}"`, errorMessage(error));
+                return;
+            }
+
+            if (session.graphic?.attributes.route_name === routeName) {
+                clearRouteDetails();
+            }
             await activeViewElement.closePopup();
-            deactivateSketch();
-            selectExistingRoute(graphic);
-            $("#button-row").css("display", "flex");
-            $("#display-color-button")[0].disabled = false;
-            $("#depart-fac")[0].readOnly = false;
-            $("#arrive-fac")[0].readOnly = false;
-
-            let editableGraphic = graphic.clone();
-
-            editableGraphic.symbol = {
-                type: "simple-line",
-                color: "cyan",
-                style: "dash",
-                width: "4px"
-            };
-
-            routeEditGraphicLyr.add(editableGraphic);
-            
-            routeEditSketch = createRouteEditSketch(activeView, [...graphic.attributes.navReference]);
-            await routeEditSketch.update([editableGraphic], routeUpdateOptions);
+            notify("success", `Route "${routeName}" deleted`);
+            await routing.populateExistingRoutes(routing.selectedRouteNames().filter((name) => name !== routeName));
         }
 
         //#endregion
 
-        const panel = $("#panel")[0];
-        const shellPanel = $("#panel-start")[0];
-        const actions = shellPanel?.querySelectorAll("calcite-action");
+        //#region Keyboard Shortcuts
 
-        panel?.addEventListener("calcitePanelClose", (event) => {
-            actions?.forEach(action => (action.active = false));
-            shellPanel.collapsed = true;
+        const keyboardIgnoredTargets = "input, textarea, [contenteditable='true'], calcite-input-text, calcite-input, calcite-dialog, calcite-dropdown, calcite-popover, calcite-combobox, calcite-color-picker";
+
+        document.addEventListener("keydown", (event) => {
+            const path = event.composedPath();
+            if (event.defaultPrevented || path.some((element) => element instanceof Element && element.matches(keyboardIgnoredTargets))) {
+                return;
+            }
+            const key = event.key;
+            if (session.mode === "draw") {
+                // Inside the map, the SketchViewModel already handles Enter, Esc, Z, and R.
+                if (path.includes(activeViewElement)) {
+                    return;
+                }
+                if (key === "Enter") {
+                    finishDrawing();
+                } else if (key === "Escape") {
+                    cancelRouteCreation();
+                } else if ((event.ctrlKey || event.metaKey) && key.toLowerCase() === "z") {
+                    undoWaypoint();
+                } else {
+                    return;
+                }
+            } else if (key === "Escape" && session.mode === "draft" && !saveDialog.open) {
+                cancelRouteCreation();
+            } else if (key === "Escape" && session.mode === "edit") {
+                cancelEdits();
+            } else {
+                return;
+            }
+            event.preventDefault();
         });
 
-        actions?.forEach(el => {
-            if (el.text != "Create Route" && el.text != "Create Vertiport" && el.text != "Create Fix" && el.text != "Airspace Cross-Section") {
-                console.log(el);
-                el.addEventListener("click", (event) => {
-                    actions?.forEach(action => (action.active = false));
-                    if (shellPanel.collapsed == true) {
-                        el.active = panel.closed;
-                        shellPanel.collapsed = !shellPanel.collapsed;
-                        panel.closed = !panel.closed;
-                    } else if (panel.heading == event.target.text && shellPanel.collapsed == false) {
-                        el.active = panel.closed;
-                        shellPanel.collapsed = !shellPanel.collapsed;
-                        panel.closed = !panel.closed;
-                    }
+        //#endregion
 
-                    panel.heading = event.target.text;
+        //#region Left Panel Navigation
 
-                    if (event.target.text == "Map Contents") {
-                        $('#map-content').css('display', 'block');
-                        $('#routes-container').css('display', 'none');
-                        $('#vertiports-container').css('display', 'none');
-                        $('#aam-fixes-container').css('display', 'none');
-                        $('#analysis-tools-container').css('display', 'none');
-                    } else if (event.target.text == "Routes") {
-                        $('#map-content').css('display', 'none');
-                        $('#routes-container').css('display', 'block');
-                        $('#vertiports-container').css('display', 'none');
-                        $('#aam-fixes-container').css('display', 'none');
-                        $('#analysis-tools-container').css('display', 'none');
-                    } else if (event.target.text == "Vertiports") {
-                        $('#map-content').css('display', 'none');
-                        $('#routes-container').css('display', 'none');
-                        $('#vertiports-container').css('display', 'block');
-                        $('#aam-fixes-container').css('display', 'none');
-                        $('#analysis-tools-container').css('display', 'none');
-                    } else if (event.target.text == "AAM Fixes") {
-                        $('#map-content').css('display', 'none');
-                        $('#routes-container').css('display', 'none');
-                        $('#vertiports-container').css('display', 'none');
-                        $('#aam-fixes-container').css('display', 'block');
-                        $('#analysis-tools-container').css('display', 'none');
-                    } else if (event.target.text == "Analysis Tools") {
-                        $('#map-content').css('display', 'none');
-                        $('#routes-container').css('display', 'none');
-                        $('#vertiports-container').css('display', 'none');
-                        $('#aam-fixes-container').css('display', 'none');
-                        $('#analysis-tools-container').css('display', 'block');
-                    }
-                });
+        const sidePanel = document.getElementById("panel");
+        const sideShellPanel = document.getElementById("panel-start");
+        const sectionActions = [...sideShellPanel.querySelectorAll("calcite-action[data-section]")];
+
+        function closeSidePanel() {
+            sectionActions.forEach((action) => (action.active = false));
+            sidePanel.closed = true;
+            sideShellPanel.collapsed = true;
+        }
+
+        function openSection(action) {
+            for (const other of sectionActions) {
+                other.active = other === action;
+                document.getElementById(other.dataset.section).hidden = other !== action;
+            }
+            sidePanel.heading = action.text;
+            sidePanel.description = action.dataset.description ?? "";
+            sidePanel.closed = false;
+            sideShellPanel.collapsed = false;
+        }
+
+        sidePanel.addEventListener("calcitePanelClose", closeSidePanel);
+
+        for (const action of sectionActions) {
+            action.addEventListener("click", () => {
+                if (action.active && !sidePanel.closed) {
+                    closeSidePanel();
+                } else {
+                    openSection(action);
+                }
+            });
+        }
+
+        //#endregion
+
+        //#region Route Details Panel
+
+        routeDetailsPanel.addEventListener("calcitePanelClose", async () => {
+            routeDetailsPanel.closed = false;
+            if (await leaveCurrentRoute()) {
+                clearRouteDetails();
+                await activeViewElement.closePopup();
             }
         });
 
@@ -1341,10 +1598,11 @@ function initializeApplication() {
         $("#right-panel-launch").on("click", () => {
             newWindow = window.open("route-panel.html", "_blank", "width=500,height=600");
             if (!newWindow) {
-                console.error("The browser blocked the route details window.");
+                notify("warning", "Pop-out blocked", "Allow pop-ups for this site to open route details in a new window.");
                 return;
             }
-            $("#panel-end").hide();
+            routePanelPoppedOut = true;
+            updateRouteUI();
         });
 
         window.addEventListener("message", (event) => {
@@ -1365,21 +1623,25 @@ function initializeApplication() {
         });
 
         function restoreRoutePanel() {
-            $("#panel-end").show();
             newWindow = undefined;
+            routePanelPoppedOut = false;
+            updateRouteUI();
         }
 
         function updatePopupContent() {
             if (newWindow && !newWindow.closed) {
                 const panel = document.getElementById("panel-end");
                 const copy = panel.cloneNode(true);
-                copy.querySelector("#right-panel-launch").remove();
+                copy.querySelector("#right-panel-launch")?.remove();
+                copy.querySelector("#route-details-panel")?.removeAttribute("closable");
                 for (const input of panel.querySelectorAll("calcite-input-text")) {
-                    copy.querySelector(`#${input.id}`).setAttribute("value", input.value);
+                    copy.querySelector(`#${input.id}`)?.setAttribute("value", input.value);
                 }
                 newWindow.postMessage({ action: "updateContent", content: copy.innerHTML }, window.location.origin);
             }
         }
+
+        //#endregion
 
 }
 

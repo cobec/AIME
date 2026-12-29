@@ -2,9 +2,9 @@
  * Copyright (c) 2024. Cobec Consulting Incorporated
  *******************************************************************************/
 
-import { mapElement, mapView } from "./mapConfiguration.js";
+import { mapView } from "./mapConfiguration.js";
 import { layers, graphicsLayers } from "./layers.js";
-import { elevationProfile, elevationProfile3D, setProfileChartVisible } from "./elevationProfile.js";
+import { notify, errorMessage } from "./notifications.js";
 
 const [Point, Polyline, Graphic, lengthOperator, bufferOperator] = await $arcgis.import([
     "@arcgis/core/geometry/Point.js",
@@ -17,661 +17,334 @@ const [Point, Polyline, Graphic, lengthOperator, bufferOperator] = await $arcgis
 await lengthOperator.geodeticLengthLoad();
 
 const { uamLyr, existingRoutesLyr } = layers;
-const { pointGraphicsLyr, routeBufferLyr } = graphicsLayers;
+const { routeBufferLyr } = graphicsLayers;
 const pendingRoutes = new Map();
 
 function routeLength(polyline) {
     return lengthOperator.geodeticLengthExecute(polyline, { unit: "nautical-miles" }).toFixed(2);
 }
 
-    function nextTableRow(vertice) {
-        // Create a point object with the easting/northing to be able to grab the decimal lat/long
-        let point = new Point({
-            x: vertice[0],
-            y: vertice[1],
-            z: vertice[2],
-            spatialReference: mapView.spatialReference
-        });
+function routeNameWhere(routeName) {
+    return `route_name = '${routeName.replaceAll("'", "''")}'`;
+}
 
-        // Create the table row and cells
-        let nextRow = $("#waypoint-table tbody")[0].insertRow(-1);
-        let nextPoint = nextRow.insertCell(0);
-        let nextX = nextRow.insertCell(1);
-        let nextY = nextRow.insertCell(2);
-        let nextZ = nextRow.insertCell(3);
-        let nextNav = nextRow.insertCell(4);
+function throwFirstEditError(results) {
+    const failed = results.find((result) => result.error);
+    if (failed) {
+        throw failed.error;
+    }
+}
 
-        // Popuplate the table cells
-        nextPoint.innerHTML = nextRow.rowIndex;
-        nextX.innerHTML = point.longitude.toFixed(6);
-        nextY.innerHTML = point.latitude.toFixed(6);
-        nextZ.innerHTML = (point.z * 3.281).toFixed(0);
-        nextNav.innerHTML = vertice[3];
+async function routeNameExists(routeName) {
+    const name = routeName.replaceAll("'", "''").toUpperCase();
+    const count = await uamLyr.queryFeatureCount({ where: `UPPER(route_name) = '${name}'` });
+    return count > 0;
+}
 
-        // Make the X/Y/Z cells editabled in case they need to move slightly and change altitude
-        nextX.setAttribute("contentEditable", "true");
-        nextY.setAttribute("contentEditable", "true");
-        nextZ.setAttribute("contentEditable", "true");
-        nextNav.setAttribute("contentEditable", "true");
+// points: [x, y, z, navId] in the map's Web Mercator coordinates, z in meters.
+async function saveNewRoute({ name, departing, arriving, color, points }) {
+    if (!name || points.length < 2) {
+        throw new Error("A route requires a name and at least two waypoints.");
     }
 
-    function drawPrelimPath(points, lineColor) {
-        // Clear any existing graphics from the view
-        mapView.graphics.removeAll();
+    const polyline = new Polyline({
+        paths: [points.map(([x, y, z]) => [x, y, z])],
+        hasZ: true,
+        spatialReference: mapView.spatialReference
+    });
+    const distance = routeLength(polyline);
 
-        // Create a polyline geometry using the points array
-        let polyline = new Polyline({
-            hasZ: true,
-            spatialReference: mapView.spatialReference,
-            paths: points
-        });
-
-        // Create a new graphic in the view using the polyline geometry
-        let graphic = new Graphic({
-            geometry: polyline,
-            symbol: {
-                type: "simple-line",
-                color: lineColor,
-                width: "3",
-                style: "short-dash"
-            }
-        });
-
-        // Add the graphic to the view
-        mapView.graphics.add(graphic);
-        
-        // Set the graphic as the line for the elevation profile
-        elevationProfile.geometry = graphic.geometry;
-    }
-
-    async function saveNewRoute(points, lineColor) {
-        const routeNameInput = document.getElementById("route-name");
-        const route_name = routeNameInput.value.trim();
-        if (!route_name || points.length < 2) {
-            routeNameInput.status = route_name ? "idle" : "invalid";
-            throw new Error("A route requires a name and at least two waypoints.");
-        }
-        routeNameInput.status = "idle";
-        let addPoints = [];
-        let path = [];
-        let point_seq = 10;
-
-        for (let p of points) {
-            path.push([p[0], p[1], p[2]]);
-        }
-
-        let polyline = new Polyline({
-            paths: [path],
-            hasZ: true,
-            spatialReference: mapView.spatialReference
-        });
-
-        const profileLine = new Graphic({
-            geometry: polyline
-        });
-
-        elevationProfile.geometry = profileLine.geometry;
-        setProfileChartVisible(elevationProfile, true);
-
-        // Calculate the distance of the route
-        let distance = routeLength(polyline);
-
-        // Loop through the line vertices and create new point graphics for each
-        for (let p of points) {
-            let point = new Point({
+    const addFeatures = points.map((p, index) => {
+        const point_seq = (index + 1) * 10;
+        return new Graphic({
+            geometry: new Point({
                 x: p[0],
                 y: p[1],
                 z: p[2],
                 spatialReference: { wkid: 3857 }
-            });          
-
-            let pointGraphic = new Graphic({
-                geometry: point,
-                attributes: {
-                    "route_name": route_name,
-                    "departing_fac": $("#route-dep")[0].value,
-                    "arriving_fac": $("#route-arr")[0].value,
-                    "display_color": lineColor,
-                    "latitude": p[1],
-                    "longitude": p[0],
-                    "altitude": p[2],
-                    "nav_id": p[3],
-                    "distance": distance,
-                    "point_seq": point_seq,
-                    "unique_id": route_name + "_" + point_seq
-                }
-            });
-
-            addPoints.push(pointGraphic);
-
-            point_seq += 10;
-        }
-
-        // Send the collection of points as adds to the feature service
-        const edits = {
-            addFeatures: addPoints
-        };
-
-        // Send the edits to the server and then update the view
-        return uamLyr.applyEdits(edits)
-            .then((r) => {
-                const failed = r.addFeatureResults.find((result) => result.error);
-                if (failed) {
-                    throw failed.error;
-                }
-
-                // Start array of oid's to display
-                let selectedArr = [route_name];
-
-                // Add any additional selected oid's to the array
-                for (let i of $("#existing-routes")[0].selectedItems) {
-                    selectedArr.push(i.label);
-                }
-
-                $("#route-name")[0].value = "";
-                $("#route-arr")[0].value = "";
-                $("#route-dep")[0].value = "";
-                
-                // Close modal
-                // Reset vertices, sketch, table
-                $("#route-save-modal")[0].open = false;
-                $("#waypoint-table tbody tr").remove();
-                $("#waypoint-list").css("display", "none");
-                $("#save")[0].disabled = true;
-                $("#route-toolbar").css("display", "none");
-
-                pointGraphicsLyr.removeAll();
-
-                routeBufferLyr.removeAll();
-
-                mapView.graphics.removeAll();
-
-                // Delete the current list of existing routes
-                $("#existing-routes").empty();
-                // Repopulate existing routes list with new values after 1 second delay
-                setTimeout(() => {
-                    populateExistingRoutes(selectedArr);
-                }, 1000);
-            });
-    }
-
-    function saveRouteEdits(points) {
-        let addPoints = [];
-        let updatePoints = [];
-        let deletePoints = [];
-        let routeName = $("#form-route-name")[0].value;
-        let depFac = $("#depart-fac")[0].value;
-        let arrFac = $("#arrive-fac")[0].value;
-        let displayColor = $("#display-color")[0].value;
-        let point_seq = 10;
-
-        let query = {
-            where: routeNameWhere(routeName),
-            outFields: ["*"],
-            orderByFields: ["point_seq ASC"]
-        }
-
-        return uamLyr.queryFeatures(query)
-            .then((r) => {
-                console.log(r);
-
-                if (r.features.length < points.length) {
-                    for (let i=0; i<r.features.length; i++) {
-                        let path = [];
-    
-                        for (let p of points) {
-                            path.push([p[0], p[1], p[2]]);
-                        }
-                
-                        let polyline = new Polyline({
-                            paths: [path],
-                            hasZ: true,
-                            spatialReference: { wkid: 4326 }
-                        });
-                
-                        // Calculate the distance of the route
-                        let distance = routeLength(polyline);
-    
-                        let point = new Point({
-                            x: points[i][0],
-                            y: points[i][1], 
-                            z: points[i][2],
-                            spatialReference: { wkid: 4326 }
-                        });        
-
-                        let pointGraphic = new Graphic({
-                            geometry: point,
-                            attributes: {
-                                "OBJECTID": r.features[i].attributes.OBJECTID,
-                                "route_name": routeName,
-                                "departing_fac": depFac,
-                                "arriving_fac": arrFac,
-                                "display_color": displayColor,
-                                "latitude": points[i][1],
-                                "longitude": points[i][0],
-                                "altitude": points[i][2] * 3.281,
-                                "nav_id": points[i][3],
-                                "distance": distance,
-                                "point_seq": point_seq,
-                                "unique_id": routeName + "_" + point_seq
-                            }
-                        });
-                        updatePoints.push(pointGraphic);
-
-                        point_seq += 10;
-                    }
-
-                    for (let i=r.features.length; i<points.length; i++) {
-                        let path = [];
-    
-                        for (let p of points) {
-                            path.push([p[0], p[1], p[2]]);
-                        }
-                
-                        let polyline = new Polyline({
-                            paths: [path],
-                            hasZ: true,
-                            spatialReference: { wkid: 4326 }
-                        });
-                
-                        // Calculate the distance of the route
-                        let distance = routeLength(polyline);
-                        
-                        let point = new Point({
-                            x: points[i][0],
-                            y: points[i][1], 
-                            z: points[i][2],
-                            spatialReference: { wkid: 4326 }
-                        });        
-
-                        let pointGraphic = new Graphic({
-                            geometry: point,
-                            attributes: {
-                                "route_name": routeName,
-                                "departing_fac": depFac,
-                                "arriving_fac": arrFac,
-                                "display_color": displayColor,
-                                "latitude": points[i][1],
-                                "longitude": points[i][0],
-                                "altitude": points[i][2] * 3.281,
-                                "nav_id": points[i][3],
-                                "distance": distance,
-                                "point_seq": point_seq,
-                                "unique_id": routeName + "_" + point_seq
-                            }
-                        });
-                        addPoints.push(pointGraphic);
-
-                        point_seq += 10; 
-                    }
-
-                } else if (r.features.length > points.length) {
-                    const difference = Math.abs(r.features.length - points.length);
-                    for (let i=r.features.length-1; i>=r.features.length-difference; i--) {
-                        let p = {
-                            objectId: r.features[i].attributes.OBJECTID
-                        };
-                        deletePoints.push(p);
-                    }
-
-                    let path = [];
-
-                    for (let p of points) {
-                        path.push([p[0], p[1], p[2]]);
-                    }
-            
-                    let polyline = new Polyline({
-                        paths: [path],
-                        hasZ: true,
-                        spatialReference: { wkid: 4326 }
-                    });
-            
-                    // Calculate the distance of the route
-                    let distance = routeLength(polyline);
-
-                    for (let i=0; i<points.length; i++) {
-                        let point = new Point({
-                            x: points[i][0],
-                            y: points[i][1], 
-                            z: points[i][2],
-                            spatialReference: { wkid: 4326 }
-                        });        
-
-                        let pointGraphic = new Graphic({
-                            geometry: point,
-                            attributes: {
-                                "OBJECTID": r.features[i].attributes.OBJECTID,
-                                "route_name": routeName,
-                                "departing_fac": depFac,
-                                "arriving_fac": arrFac,
-                                "display_color": displayColor,
-                                "latitude": points[i][1],
-                                "longitude": points[i][0],
-                                "altitude": points[i][2] * 3.281,
-                                "nav_id": points[i][3],
-                                "distance": distance,
-                                "point_seq": point_seq,
-                                "unique_id": routeName + "_" + point_seq
-                            }
-                        });
-                        updatePoints.push(pointGraphic);
-
-                        point_seq += 10;
-                    }
-                } else if (r.features.length == points.length) {
-
-                    let path = [];
-
-                    for (let p of points) {
-                        path.push([p[0], p[1], p[2]]);
-                    }
-            
-                    let polyline = new Polyline({
-                        paths: [path],
-                        hasZ: true,
-                        spatialReference: { wkid: 4326 }
-                    });
-            
-                    // Calculate the distance of the route
-                    let distance = routeLength(polyline);
-
-                    for (let i=0; i<points.length; i++) {
-                        let point = new Point({
-                            x: points[i][0],
-                            y: points[i][1], 
-                            z: points[i][2],
-                            spatialReference: { wkid: 4326 }
-                        });        
-
-                        let pointGraphic = new Graphic({
-                            geometry: point,
-                            attributes: {
-                                "OBJECTID": r.features[i].attributes.OBJECTID,
-                                "route_name": routeName,
-                                "departing_fac": depFac,
-                                "arriving_fac": arrFac,
-                                "display_color": displayColor,
-                                "latitude": points[i][1],
-                                "longitude": points[i][0],
-                                "altitude": points[i][2] * 3.281,
-                                "nav_id": points[i][3],
-                                "distance": distance,
-                                "point_seq": point_seq,
-                                "unique_id": routeName + "_" + point_seq
-                            }
-                        });
-                        updatePoints.push(pointGraphic);
-
-                        point_seq += 10;
-                    }
-                }
-
-                let edits = {
-                    addFeatures: addPoints,
-                    updateFeatures: updatePoints,
-                    deleteFeatures: deletePoints
-                }
-
-                return uamLyr.applyEdits(edits)
-                    .then((r) => {
-                        const failed = [...r.addFeatureResults, ...r.updateFeatureResults, ...r.deleteFeatureResults]
-                            .find((result) => result.error);
-                        if (failed) {
-                            throw failed.error;
-                        }
-                        setRouteVisibility(routeName, false);
-                        return setRouteVisibility(routeName, true);
-                    });
-            });
-    }
-
-    function deleteRoute(routeName) {
-        let deletePoints = [];
-
-        let selectedArr = [];
-
-        for (let i of $("#existing-routes")[0].selectedItems) {
-            if (i.label != routeName) {
-                selectedArr.push(i.label);
-            };
-        }
-
-        let query = {
-            where: routeNameWhere(routeName),
-            outFields: ["*"],
-            orderByFields: ["point_seq ASC"]
-        }
-
-        uamLyr.queryFeatures(query)
-            .then((r) => {
-                for (let feature of r.features) {
-                    let p = {
-                        objectId: feature.attributes.OBJECTID
-                    };
-                    deletePoints.push(p);
-                }
-
-                console.log(deletePoints);
-
-                let edits = {
-                    deleteFeatures: deletePoints
-                }
-
-                return uamLyr.applyEdits(edits)
-                    .then((r) => {
-                        const failed = r.deleteFeatureResults.find((result) => result.error);
-                        if (failed) {
-                            throw failed.error;
-                        }
-
-                        for (const profile of [elevationProfile, elevationProfile3D]) {
-                            profile.geometry = null;
-                            setProfileChartVisible(profile, false);
-                        }
-                
-                        $("#waypoint-table tbody tr").remove();
-                        $("#waypoint-list").css("display", "none");
-                        $("#edit-form").css("display", "none");
-                        $("#right-panel-heading").css("display", "block");
-
-                        pointGraphicsLyr.removeAll();
-        
-                        routeBufferLyr.removeAll();
-        
-                        mapView.graphics.removeAll();
-
-                        mapElement.closePopup();
-
-                        // Delete the current list of existing routes
-                        $("#existing-routes").empty();
-                        // Repopulate existing routes list with new values after 1 second delay
-                        setTimeout(() => {
-                            populateExistingRoutes(selectedArr);
-                        }, 1000);
-                    });
-                
-            }).catch((error) => {
-                console.error(`Could not delete route "${routeName}":`, error);
-            });
-    }
-
-    function populateExistingRoutes(selectedItems) {
-        pendingRoutes.clear();
-        existingRoutesLyr.removeAll();
-        routeBufferLyr.removeAll();
-
-        const query = {
-            where: "1=1",
-            outFields: ["*"],
-            hasZ: true,
-            returnGeometry: true
-        };
-
-        const list = document.getElementById("existing-routes");
-        list.loading = true;
-        uamLyr.queryFeatures(query)
-            .then((results) => {
-                list.replaceChildren();
-                const uniqueRoutes = new Set();
-                for (let feature of results.features) {
-                    const routeName = feature.attributes.route_name;
-                    if (uniqueRoutes.has(routeName)) {
-                        continue;
-                    }
-                    uniqueRoutes.add(routeName);
-                    const item = document.createElement("calcite-list-item");
-                    item.setAttribute("label", routeName);
-                    item.setAttribute("description", `Distance: ${feature.attributes.distance} nautical miles`);
-                    const selected = selectedItems.includes(routeName);
-                    item.toggleAttribute("selected", selected);
-                    list.append(item);
-                    if (selected) {
-                        setRouteVisibility(routeName, true);
-                    }
-                }
-            }).catch((error) => {
-                console.error("Could not load the existing routes:", error);
-            }).finally(() => {
-                list.loading = false;
-            });
-    }
-
-    function routeNameWhere(routeName) {
-        return `route_name = '${routeName.replaceAll("'", "''")}'`;
-    }
-
-    async function setRouteVisibility(routeName, selected) {
-        if (!selected) {
-            pendingRoutes.delete(routeName);
-            for (const layer of [existingRoutesLyr, routeBufferLyr]) {
-                layer.removeMany(layer.graphics.filter((graphic) => graphic.attributes.route_name === routeName).toArray());
+            }),
+            attributes: {
+                "route_name": name,
+                "departing_fac": departing,
+                "arriving_fac": arriving,
+                "display_color": color,
+                "latitude": p[1],
+                "longitude": p[0],
+                "altitude": p[2],
+                "nav_id": p[3],
+                "distance": distance,
+                "point_seq": point_seq,
+                "unique_id": name + "_" + point_seq
             }
-            return;
+        });
+    });
+
+    const result = await uamLyr.applyEdits({ addFeatures });
+    throwFirstEditError(result.addFeatureResults);
+}
+
+// points: [longitude, latitude, z, navId], z in meters. Existing point features are reused in
+// sequence order, extra waypoints are added, and leftover point features are deleted.
+async function saveRouteEdits({ name, departing, arriving, color, points }) {
+    if (points.length < 2) {
+        throw new Error("A route requires at least two waypoints.");
+    }
+
+    const { features } = await uamLyr.queryFeatures({
+        where: routeNameWhere(name),
+        outFields: ["*"],
+        orderByFields: ["point_seq ASC"]
+    });
+
+    const polyline = new Polyline({
+        paths: [points.map(([x, y, z]) => [x, y, z])],
+        hasZ: true,
+        spatialReference: { wkid: 4326 }
+    });
+    const distance = routeLength(polyline);
+
+    const addFeatures = [];
+    const updateFeatures = [];
+    points.forEach((p, index) => {
+        const point_seq = (index + 1) * 10;
+        const attributes = {
+            "route_name": name,
+            "departing_fac": departing,
+            "arriving_fac": arriving,
+            "display_color": color,
+            "latitude": p[1],
+            "longitude": p[0],
+            "altitude": p[2] * 3.281,
+            "nav_id": p[3],
+            "distance": distance,
+            "point_seq": point_seq,
+            "unique_id": name + "_" + point_seq
+        };
+        const existing = features[index];
+        if (existing) {
+            attributes.OBJECTID = existing.attributes.OBJECTID;
         }
-        if (pendingRoutes.has(routeName) || existingRoutesLyr.graphics.some((graphic) => graphic.attributes.route_name === routeName)) {
-            return;
+        const graphic = new Graphic({
+            geometry: new Point({ x: p[0], y: p[1], z: p[2], spatialReference: { wkid: 4326 } }),
+            attributes
+        });
+        (existing ? updateFeatures : addFeatures).push(graphic);
+    });
+    const deleteFeatures = features.slice(points.length).map((feature) => ({ objectId: feature.attributes.OBJECTID }));
+
+    const result = await uamLyr.applyEdits({ addFeatures, updateFeatures, deleteFeatures });
+    throwFirstEditError([...result.addFeatureResults, ...result.updateFeatureResults, ...result.deleteFeatureResults]);
+}
+
+async function deleteRoute(routeName) {
+    const { features } = await uamLyr.queryFeatures({
+        where: routeNameWhere(routeName),
+        outFields: ["OBJECTID"]
+    });
+    const result = await uamLyr.applyEdits({
+        deleteFeatures: features.map((feature) => ({ objectId: feature.attributes.OBJECTID }))
+    });
+    throwFirstEditError(result.deleteFeatureResults);
+}
+
+function selectedRouteNames() {
+    return document.getElementById("existing-routes").selectedItems.map((item) => item.label);
+}
+
+function createRouteAction(action, icon, text) {
+    const element = document.createElement("calcite-action");
+    element.slot = "actions-end";
+    element.icon = icon;
+    element.text = text;
+    element.scale = "s";
+    element.dataset.routeAction = action;
+    return element;
+}
+
+// Rebuilds the route list and redraws the routes in selectedItems. Resolves once they are displayed.
+async function populateExistingRoutes(selectedItems = selectedRouteNames()) {
+    pendingRoutes.clear();
+    existingRoutesLyr.removeAll();
+    routeBufferLyr.removeAll();
+
+    const list = document.getElementById("existing-routes");
+    list.loading = true;
+    try {
+        const results = await uamLyr.queryFeatures({
+            where: "1=1",
+            outFields: ["route_name", "distance", "point_seq"],
+            orderByFields: ["route_name ASC", "point_seq ASC"],
+            returnGeometry: false
+        });
+        const uniqueRoutes = new Set();
+        const items = [];
+        for (const feature of results.features) {
+            const routeName = feature.attributes.route_name;
+            if (uniqueRoutes.has(routeName)) {
+                continue;
+            }
+            uniqueRoutes.add(routeName);
+            const item = document.createElement("calcite-list-item");
+            item.label = routeName;
+            item.value = routeName;
+            item.description = `Distance: ${feature.attributes.distance} nautical miles`;
+            item.selected = selectedItems.includes(routeName);
+            item.append(
+                createRouteAction("zoom", "zoom-to-object", "Zoom to and show details"),
+                createRouteAction("edit", "pencil", "Edit route"),
+                createRouteAction("delete", "trash", "Delete route")
+            );
+            items.push(item);
         }
-        const request = Symbol();
-        pendingRoutes.set(routeName, request);
-        let query = {
+        list.replaceChildren(...items);
+        await Promise.all(items.filter((item) => item.selected).map((item) => setRouteVisibility(item.label, true)));
+    } catch (error) {
+        console.error("Could not load the existing routes:", error);
+        notify("danger", "Could not load routes", errorMessage(error));
+    } finally {
+        list.loading = false;
+    }
+}
+
+function findRouteGraphic(routeName) {
+    return existingRoutesLyr.graphics.find((graphic) => graphic.attributes.route_name === routeName);
+}
+
+// Resolves when the route is drawn (or removed). Concurrent requests for one route share a load.
+function setRouteVisibility(routeName, selected) {
+    if (!selected) {
+        pendingRoutes.delete(routeName);
+        for (const layer of [existingRoutesLyr, routeBufferLyr]) {
+            layer.removeMany(layer.graphics.filter((graphic) => graphic.attributes.route_name === routeName).toArray());
+        }
+        return Promise.resolve();
+    }
+    if (findRouteGraphic(routeName)) {
+        return Promise.resolve();
+    }
+    if (pendingRoutes.has(routeName)) {
+        return pendingRoutes.get(routeName).request;
+    }
+    const token = {};
+    const request = loadRoute(routeName, token).finally(() => {
+        if (pendingRoutes.get(routeName)?.token === token) {
+            pendingRoutes.delete(routeName);
+        }
+    });
+    pendingRoutes.set(routeName, { token, request });
+    return request;
+}
+
+async function loadRoute(routeName, token) {
+    try {
+        const results = await uamLyr.queryFeatures({
             where: routeNameWhere(routeName),
             returnZ: true,
             returnGeometry: true,
             outSpatialReference: mapView.spatialReference,
             outFields: ["*"],
             orderByFields: ["point_seq ASC"]
-        };
-
-        try {
-                const results = await uamLyr.queryFeatures(query);
-                if (pendingRoutes.get(routeName) !== request) {
-                    return;
-                }
-                if (results.features.length < 2) {
-                    throw new Error("The route has fewer than two waypoints.");
-                }
-                let paths = [],
-                    navIds = [],
-                    route_name = results.features[0].attributes.route_name,
-                    distance = results.features[0].attributes.distance,
-                    depFac = results.features[0].attributes.departing_fac,
-                    arrFac = results.features[0].attributes.arriving_fac,
-                    displayColor = results.features[0].attributes.display_color;
-
-                for (let feature of results.features) {
-                    paths.push([feature.geometry.x, feature.geometry.y, feature.geometry.z]);
-                    navIds.push(feature.attributes.nav_id);
-                }
-
-                let route = new Polyline({
-                    hasZ: true,
-                    paths: paths,
-                    spatialReference: mapView.spatialReference
-                });
-
-                let popupText = `<table>
-                                    <tr>
-                                        <td>Route Name</th>
-                                        <td>${route_name}</td>
-                                    </tr>
-                                    <tr>
-                                        <td>Departing From</th>
-                                        <td>${depFac}</td>
-                                    </tr>
-                                    <tr>
-                                        <td>Arriving At</th>
-                                        <td>${arrFac}</td>
-                                    </tr>
-                                    <tr>
-                                        <td>Flight Length</th>
-                                        <td>${distance} nm</td>
-                                    </tr>
-                                </table>`;
-
-                let routeGraphic = new Graphic({
-                    geometry: route,
-                    attributes: {
-                        route_name: route_name,
-                        departing_fac: depFac,
-                        arriving_fac: arrFac,
-                        navReference: navIds,
-                        display_color: displayColor
-                    },
-                    popupTemplate: {
-                        title: route_name,
-                        content: popupText,
-                        actions: [
-                            {
-                                title: "Edit Route",
-                                id: "edit-attributes",
-                                icon: "pencil"
-                            },
-                            {
-                                title: "Delete Route",
-                                id: "delete-route", 
-                                icon: "trash"
-                            }
-                        ]
-                    },
-                    symbol: {
-                        type: "simple-line",
-                        color: displayColor,
-                        width: "2px"
-                    }
-                });
-
-                createRouteBuffer(routeGraphic);
-                existingRoutesLyr.add(routeGraphic);
-        } catch (error) {
-            console.error(`Could not display route "${routeName}":`, error);
-        } finally {
-            if (pendingRoutes.get(routeName) === request) {
-                pendingRoutes.delete(routeName);
-            }
+        });
+        if (pendingRoutes.get(routeName)?.token !== token) {
+            return;
         }
-    }
-
-    function createRouteBuffer(routeGraphic) {
-
-        const buffer = bufferOperator.bufferExecute(routeGraphic.geometry, 0.3, { unit: "nautical-miles" });
-        if (!buffer) {
-            throw new Error("Could not calculate the route protection buffer.");
+        if (results.features.length < 2) {
+            throw new Error("The route has fewer than two waypoints.");
         }
-        
-        let bufferGraphic = new Graphic({
-            geometry: buffer,
-            symbol: {
-                type: "simple-fill",
-                color: [250, 165, 20, 0.25],
-                outline: {
-                    color: [0, 0, 0, 0.25],
-                    width: 1
-                }
-            },
-            attributes: routeGraphic.attributes
+        const {
+            route_name,
+            distance,
+            departing_fac: depFac,
+            arriving_fac: arrFac,
+            display_color: displayColor
+        } = results.features[0].attributes;
+
+        const route = new Polyline({
+            hasZ: true,
+            paths: [results.features.map(({ geometry }) => [geometry.x, geometry.y, geometry.z])],
+            spatialReference: mapView.spatialReference
         });
 
-        routeBufferLyr.add(bufferGraphic);
+        const popupText = `<table>
+                                <tr>
+                                    <td>Route Name</th>
+                                    <td>${route_name}</td>
+                                </tr>
+                                <tr>
+                                    <td>Departing From</th>
+                                    <td>${depFac}</td>
+                                </tr>
+                                <tr>
+                                    <td>Arriving At</th>
+                                    <td>${arrFac}</td>
+                                </tr>
+                                <tr>
+                                    <td>Flight Length</th>
+                                    <td>${distance} nm</td>
+                                </tr>
+                            </table>`;
+
+        const routeGraphic = new Graphic({
+            geometry: route,
+            attributes: {
+                route_name,
+                departing_fac: depFac,
+                arriving_fac: arrFac,
+                navReference: results.features.map((feature) => feature.attributes.nav_id),
+                display_color: displayColor
+            },
+            popupTemplate: {
+                title: route_name,
+                content: popupText,
+                actions: [
+                    {
+                        title: "Edit Route",
+                        id: "edit-attributes",
+                        icon: "pencil"
+                    },
+                    {
+                        title: "Delete Route",
+                        id: "delete-route",
+                        icon: "trash"
+                    }
+                ]
+            },
+            symbol: {
+                type: "simple-line",
+                color: displayColor,
+                width: "2px"
+            }
+        });
+
+        createRouteBuffer(routeGraphic);
+        existingRoutesLyr.add(routeGraphic);
+    } catch (error) {
+        console.error(`Could not display route "${routeName}":`, error);
+        notify("danger", `Could not display route "${routeName}"`, errorMessage(error));
+    }
+}
+
+function createRouteBuffer(routeGraphic) {
+    const buffer = bufferOperator.bufferExecute(routeGraphic.geometry, 0.3, { unit: "nautical-miles" });
+    if (!buffer) {
+        throw new Error("Could not calculate the route protection buffer.");
     }
 
-export { nextTableRow, drawPrelimPath, saveNewRoute, populateExistingRoutes, saveRouteEdits, setRouteVisibility, deleteRoute };
+    routeBufferLyr.add(new Graphic({
+        geometry: buffer,
+        symbol: {
+            type: "simple-fill",
+            color: [250, 165, 20, 0.25],
+            outline: {
+                color: [0, 0, 0, 0.25],
+                width: 1
+            }
+        },
+        attributes: routeGraphic.attributes
+    }));
+}
+
+export {
+    saveNewRoute, saveRouteEdits, deleteRoute, routeNameExists,
+    populateExistingRoutes, setRouteVisibility, findRouteGraphic, selectedRouteNames
+};

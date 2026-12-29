@@ -9,4 +9,9 @@ AIME is a static web app. Serve the repository over HTTP(S) and open `index.html
 
 ## Smoke test
 
-With a signed-in test account, open Map Contents and confirm a layer legend and filter work. Switch between 2D and 3D and start and clear a measurement in each. Select and deselect a known test route and check that its line and protection buffer appear and disappear together. Select it on the map, check the elevation profile (nautical miles and feet), and pop out the route details. In a test feature service, confirm that a two-waypoint route can be saved from the dialog and that edits persist after reloading.
+With a signed-in test account, open Map Contents and confirm a layer legend and filter work. Switch between 2D and 3D and start and clear a measurement in each. In the Routes list, check and uncheck a known test route, and confirm its line and protection buffer appear and disappear together. Use the route's zoom action, then select it on the map. Check the elevation profile (nautical miles and feet) and pop out the route details. Run the remaining checks in a test feature service:
+
+- **Create:** Open Routes in the left panel, click **Create route**, and click at least two points on the map. The waypoint table should fill as you click, and Undo should remove the last point. Finish with a double-click, Enter, or Finish. The save dialog should open with Departing and Arriving filled from the first and last Ref IDs. Saving with an empty or duplicate name should be refused. Choose Keep Editing, drag a vertex, change an altitude in the table, then save. The new route should appear checked in the list.
+- **Edit:** Use the route's edit action, then add, move, and delete waypoints with the row menu, or drag them on the map. An invalid value, such as latitude 95, should be outlined and block saving. Cancel and Esc should ask before discarding changes. Save the edits, reload, and confirm they persist.
+- **Delete:** Use the route's delete action. A confirmation should appear, and the route should leave the list after you confirm.
+

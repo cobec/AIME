@@ -13,7 +13,7 @@ const [FeatureLayer, GraphicsLayer, Map, Portal] = await $arcgis.import([
 
 authenticateUser().then(async () => {
     const portal = new Portal({
-        url: "https://cobecconsulting.maps.arcgis.com/"
+        url: "https://cobec.maps.arcgis.com/"
     });
 
     await Promise.all([portal.load(), customElements.whenDefined("calcite-navigation-user")]);

@@ -59,10 +59,23 @@ html, body, #map-views {
 }
 
 #route-toolbar {
-  display: none;
   position: absolute;
-  left: calc(50% - 120px);
+  left: 50%;
   top: 15px;
+  transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+}
+
+#route-hint {
+  padding: 4px 10px;
+  border-radius: 4px;
+  font-size: 9pt;
+  color: var(--calcite-color-text-1);
+  background-color: var(--calcite-color-foreground-1);
+  box-shadow: var(--calcite-shadow-sm);
 }
 
 #fix-toolbar {
@@ -79,12 +92,11 @@ html, body, #map-views {
   top: 15px;
 }
 
-#confirm-color, #confirm-color-edit {
+#confirm-color-edit {
   display: none;
 }
 
 #waypoint-list {
-  display: none;
   border: 1px solid black;
   overflow-x: hidden;
 }
@@ -146,8 +158,37 @@ html, body, #map-views {
   border: 1px solid black;
 }
 
-#button-row {
+#waypoint-table.editable td[contenteditable="true"] {
+  cursor: text;
+  background-color: var(--calcite-color-foreground-2);
+}
+
+#waypoint-table td.invalid {
+  outline: 2px solid var(--calcite-color-status-danger);
+  outline-offset: -2px;
+  background-color: rgba(214, 42, 42, 0.25);
+}
+
+#waypoint-table td.empty {
+  padding: 12px;
+  color: var(--calcite-color-text-3);
+}
+
+#waypoint-table:not(.editable) .row-actions {
   display: none;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+#button-row {
+  display: flex;
   justify-content: space-between;
 }
 
@@ -161,7 +202,7 @@ html, body, #map-views {
 
 #edit-form {
   margin: 5px;
-  display: none;
+  display: flex;
   justify-content: space-between;
   flex-direction: column;
 }
@@ -170,14 +211,59 @@ html, body, #map-views {
   display: flex;
 }
 
-#fix-edit-form, #fix-popover-button, #vertiport-edit-form, #vertiport-popover-button {
-  display: none;
-}
-
 .am5-tooltip-container {
   background-color: aqua;
 }
 
-#map-content, #routes-container, #vertiports-container, #aam-fixes-container, #analysis-tools-container {
-  display: none;
+#panel-start {
+  --calcite-shell-panel-min-width: 280px;
+  --calcite-shell-panel-max-width: 520px;
+}
+
+.panel-section {
+  display: flex;
+  flex-direction: column;
+}
+
+.section-intro {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+  border-block-end: 1px solid var(--calcite-color-border-3);
+}
+
+.section-hint {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin: 0;
+  font-size: var(--calcite-font-size--2);
+  line-height: 1.4;
+  color: var(--calcite-color-text-3);
+}
+
+.tips-list {
+  margin: 0;
+  padding-inline-start: 18px;
+  font-size: var(--calcite-font-size--1);
+  line-height: 1.5;
+  color: var(--calcite-color-text-2);
+}
+
+.tips-list li + li {
+  margin-block-start: 6px;
+}
+
+.tips-list kbd {
+  padding: 0 4px;
+  border: 1px solid var(--calcite-color-border-2);
+  border-radius: 3px;
+  font-family: inherit;
+  font-size: 0.9em;
+  background-color: var(--calcite-color-foreground-2);
+}
+
+#analysis-tools-container calcite-list-item calcite-icon[slot="content-start"] {
+  color: var(--calcite-color-brand);
 }
