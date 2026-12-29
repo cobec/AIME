@@ -2,47 +2,36 @@
  * Copyright (c) 2024. Cobec Consulting Incorporated
  *******************************************************************************/
 
-define([
-    "esri/views/MapView",
-    "esri/views/SceneView",
-    "js/modules/layers.js"
-], (MapView, SceneView, layersModule, ElevationLayer) => {
+import { map } from "./layers.js";
 
-    const map = layersModule.map;
+await Promise.all([
+    customElements.whenDefined("arcgis-map"),
+    customElements.whenDefined("arcgis-scene")
+]);
 
-    const mapView = new MapView({
-        map: map,
-        container: "view-div",
-        zoom: 3,
-        center: [-97, 39],
-        popupEnabled: true,
-        popup: { // popup options when any feature layer is clicked on the map
-            dockEnabled: true,
-            dockOptions: {
-                position: "bottom-right",
-                breakpoint: false
-            }
-        }
-    });
+export const mapElement = document.getElementById("view-div");
+export const sceneElement = document.getElementById("inset-div");
 
-    const sceneView = new SceneView({
-        map: map,
-        container: "inset-div",
-        popupEnabled: true,
-        popup: { // popup options when any feature layer is clicked on the map
-            dockEnabled: true,
-            dockOptions: {
-                position: "bottom-right",
-                breakpoint: false
-            }
-        }
-    });
+mapElement.map = map;
+sceneElement.map = map;
 
-    return {
-        mapView: mapView,
-        sceneView: sceneView,
-        activeView: mapView,
-        container: "view-div"
-    };
-    
+function configurePopup(viewElement) {
+    const popup = viewElement.popupElement;
+    popup.dockEnabled = true;
+    popup.dockOptions = { position: "bottom-right", breakpoint: false };
+}
+
+await mapElement.viewOnReady();
+configurePopup(mapElement);
+
+export const mapView = mapElement.view;
+
+export const sceneReady = sceneElement.viewOnReady().then(() => {
+    configurePopup(sceneElement);
+    return sceneElement.view;
+});
+
+sceneReady.catch((error) => {
+    console.error("Could not initialize the ArcGIS scene:", error);
+    document.getElementById("btn3d").disabled = true;
 });

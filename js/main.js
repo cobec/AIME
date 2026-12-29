@@ -2,82 +2,83 @@
  * Copyright (c) 2024. Cobec Consulting Incorporated
  *******************************************************************************/
 
-require([
-    "js/modules/layers.js",
-    "js/modules/mapConfiguration.js",
-    "js/modules/elevationProfile.js",
-    "js/modules/routing.js",
-    "esri/Graphic",
-    "esri/smartMapping/statistics/uniqueValues",
-    "esri/layers/ElevationLayer",
-    "esri/views/draw/Draw",
-    "esri/widgets/LayerList",
-    "esri/widgets/Sketch",
-    "esri/widgets/Sketch/SketchViewModel",
-    "esri/widgets/Search",
-    "esri/widgets/BasemapGallery",
-    "esri/widgets/Expand",
-    "esri/widgets/Editor",
-    "esri/widgets/Measurement",
-    "esri/geometry/support/webMercatorUtils",
-    "esri/widgets/Compass",
-    "esri/geometry/Multipoint",
-    "esri/geometry/Polyline",
-    "esri/geometry/Point",
-    "esri/geometry/geometryEngine",
-    "esri/core/reactiveUtils",
-    "esri/geometry/support/geodesicUtils",
-    "esri/Basemap",
-    "esri/rest/support/BufferParameters",
-    "esri/rest/geometryService",
-    "esri/layers/GraphicsLayer"
-], (
-        layersModule, mapConfiguration, elevationProfileModule, routing, Graphic, uniqueValues, ElevationLayer, Draw, LayerList, Sketch, SketchViewModel, Search,
-        BasemapGallery, Expand, Editor, Measurement, webMercatorUtils, Compass, Multipoint, Polyline, Point,
-        geometryEngine, reactiveUtils, geodesicUtils, Basemap, BufferParameters, geometryService, GraphicsLayer
-    ) => {
+import { map, layers, graphicsLayers } from "./modules/layers.js";
+import { mapElement, mapView, sceneElement, sceneReady } from "./modules/mapConfiguration.js";
+import { elevationProfile, elevationProfile3D, setProfileChartVisible } from "./modules/elevationProfile.js";
+import * as routing from "./modules/routing.js";
 
-        // Layers Module
-        const map = layersModule.map;
+const [Graphic, uniqueValues, SketchViewModel, Polyline, Point, Basemap, GraphicsLayer] = await $arcgis.import([
+    "@arcgis/core/Graphic.js",
+    "@arcgis/core/smartMapping/statistics/uniqueValues.js",
+    "@arcgis/core/widgets/Sketch/SketchViewModel.js",
+    "@arcgis/core/geometry/Polyline.js",
+    "@arcgis/core/geometry/Point.js",
+    "@arcgis/core/Basemap.js",
+    "@arcgis/core/layers/GraphicsLayer.js"
+]);
 
-        const fixesLyr = layersModule.layers.fixesLyr;
-        const uamFixLyr = layersModule.layers.uamFixes;
-        const navaidsLyr = layersModule.layers.navaidsLyr;
-        const existingRoutesLyr = layersModule.layers.existingRoutesLyr;
-        const airportsLyr = layersModule.layers.airportsLyr;
-        const classAirspaceLyr = layersModule.layers.classAirspaceLyr;
-        const obstaclesLyr = layersModule.layers.obstaclesLyr;
-        const vertiportsLyr = layersModule.layers.vertiportsLyr;
-        const uamLyr = layersModule.layers.uamLyr;
-        const adsbMessages = layersModule.layers.adsbMessages;
-        const adsbTracks = layersModule.layers.adsbTracks;
-        const swimTraffic = layersModule.layers.LARoutesLyr;
+await Promise.all([
+    "arcgis-layer-list", "arcgis-legend", "arcgis-editor", "arcgis-sketch",
+    "arcgis-distance-measurement-2d", "arcgis-area-measurement-2d",
+    "arcgis-direct-line-measurement-3d", "arcgis-area-measurement-3d",
+    "calcite-list", "calcite-action", "calcite-panel", "calcite-shell-panel"
+].map((tag) => customElements.whenDefined(tag)));
 
-        const editVertiLyr = layersModule.graphicsLayers.editVertiLyr;
-        const lineGraphicsLyr = layersModule.graphicsLayers.lineGraphicsLyr;
-        const pointGraphicsLyr = layersModule.graphicsLayers.pointGraphicsLyr;
-        const routeBufferLyr = layersModule.graphicsLayers.routeBufferLyr;
-        const routeEditGraphicLyr = layersModule.graphicsLayers.routeEditGraphicLyr;
+function initializeApplication() {
+        const {
+            fixesLyr, uamFixes: uamFixLyr, navaidsLyr, existingRoutesLyr, airportsLyr,
+            classAirspaceLyr, vertiportsLyr, adsbTracks,
+            LARoutesLyr: swimTraffic
+        } = layers;
+        const { pointGraphicsLyr, routeEditGraphicLyr } = graphicsLayers;
+        let activeView = mapView;
+        let activeViewElement = mapElement;
 
-        // Map Configuration Module
-        const mapView = mapConfiguration.mapView;
-        const sceneView = mapConfiguration.sceneView;
-        let activeView = mapConfiguration.activeView;
-        const container = mapConfiguration.container;
-
-        // Elevation Profile Module
-        const elevationProfile = elevationProfileModule.createElevationProfile(mapView, "elevation-profile");
-        const elevationProfile3D = elevationProfileModule.createElevationProfile(sceneView, "elevation-profile3d");
-
-        mapView.elevationProfile = elevationProfile;
-        sceneView.elevationProfile = elevationProfile3D;
-
-        // Populate Route List
-        mapView.when(() => {
-            routing.populateExistingRoutes([]);
-        });
+        routing.populateExistingRoutes([]);
 
         //#region Layer Filters
+
+        function bindLayerFilter(layer, fieldSelect, valueSelect, toggle) {
+            async function applyFilter() {
+                const field = fieldSelect.value;
+                const values = [valueSelect.value].flat().filter((value) => value !== "" && value != null);
+                const where = toggle.checked && field && values.length
+                    ? `${field} IN (${values.map((value) => `'${String(value).replaceAll("'", "''")}'`).join(",")})`
+                    : "1=1";
+                try {
+                    const layerView = await activeView.whenLayerView(layer);
+                    layerView.filter = { where };
+                } catch (error) {
+                    console.error(`Could not filter ${layer.title}:`, error);
+                }
+            }
+
+            fieldSelect.addEventListener("calciteComboboxChange", async () => {
+                const field = fieldSelect.value;
+                valueSelect.replaceChildren();
+                await applyFilter();
+                if (!field) {
+                    return;
+                }
+                try {
+                    const { uniqueValueInfos } = await uniqueValues({ layer, field });
+                    if (field !== fieldSelect.value) {
+                        return;
+                    }
+                    const values = uniqueValueInfos.map(({ value }) => value).filter((value) => value != null).sort();
+                    valueSelect.replaceChildren(...values.map((value) => {
+                        const item = document.createElement("calcite-combobox-item");
+                        item.setAttribute("label", value);
+                        item.setAttribute("value", value);
+                        return item;
+                    }));
+                } catch (error) {
+                    console.error(`Could not load filter values for ${layer.title}:`, error);
+                }
+            });
+            valueSelect.addEventListener("calciteComboboxChange", applyFilter);
+            toggle.addEventListener("calciteSwitchChange", applyFilter);
+        }
 
         let routeSelection = document.createElement("calcite-combobox");
         routeSelection.setAttribute("id", "route-filter-value");
@@ -102,10 +103,10 @@ require([
         airportFieldSelect.setAttribute("max-items", "3");
         let airportFieldType = document.createElement("calcite-combobox-item");
         airportFieldType.setAttribute("value", "SITE_TYPE_CODE");
-        airportFieldType.setAttribute("text-label", "Type");
+        airportFieldType.setAttribute("label", "Type");
         let airportFieldState = document.createElement("calcite-combobox-item");
         airportFieldState.setAttribute("value", "STATE_CODE");
-        airportFieldState.setAttribute("text-label", "State");
+        airportFieldState.setAttribute("label", "State");
         airportFieldSelect.appendChild(airportFieldType);
         airportFieldSelect.appendChild(airportFieldState);
         let airportFilterValue = document.createElement("calcite-combobox");
@@ -121,65 +122,7 @@ require([
         airportSwitchLabel.appendChild(airportSwitch);
         let airportFilterNode = [airportFieldSelect, airportFilterValue, airportSwitchLabel];
 
-        airportFieldSelect.addEventListener("calciteComboboxChange", (change) => {
-            $("#airport-filter-value").empty();
-                let field = change.target.value;
-                uniqueValues({
-                    layer: airportsLyr,
-                    field: field
-                }).then((response) => {
-                    let unique = [];
-                    response.uniqueValueInfos.forEach((val) => {
-                        unique.push(val.value);
-                    });
-                    unique.sort();
-                    for (let item of unique) {
-                        $("#airport-filter-value").append(
-                            "<calcite-combobox-item value='" + item + "' text-label='" + item + "'></calcite-combobox-item>"
-                        );
-                    }
-                });
-        });
-
-        airportFilterValue.addEventListener("calciteComboboxChange", (selection) => {
-            let fieldSelect = $("#airport-field-select")[0]
-            let field = fieldSelect.value;
-            let value = selection.target.value;
-            let valueList = [];
-            if (Array.isArray(value)) {
-                for (let v of value) {
-                    valueList.push("'" + v + "'");
-                }
-            } else {
-                value = "'" + value + "'";
-                valueList.push(value)
-            }
-            if (airportSwitch.checked == true) {
-                mapView.whenLayerView(airportsLyr).then((layerView) => {
-                    layerView.filter = {
-                        where: field + " IN (" + valueList + ")"
-                    }
-                })
-            }
-        });
-
-        airportSwitch.addEventListener("calciteSwitchChange", (toggle) => {
-            let field = $("#airport-field-select")[0].value;
-            let value = $("#airport-filter-value")[0].value;
-            if (toggle.target.checked == true) {
-                mapView.whenLayerView(airportsLyr).then((layerView) => {
-                    layerView.filter = {
-                        where: field + " = '" + value + "'"
-                    }
-                });
-            } else if (toggle.target.checked == false) {
-                mapView.whenLayerView(airportsLyr).then((layerView) => {
-                    layerView.filter = {
-                        where: "1=1"
-                    }
-                });
-            }
-        });
+        bindLayerFilter(airportsLyr, airportFieldSelect, airportFilterValue, airportSwitch);
 
         // Airspace Filter
         let airspaceFieldSelect = document.createElement("calcite-combobox");
@@ -191,7 +134,7 @@ require([
         airspaceFieldSelect.setAttribute("max-items", "3");
         let airspaceFieldClass = document.createElement("calcite-combobox-item");
         airspaceFieldClass.setAttribute("value", "CLASS");
-        airspaceFieldClass.setAttribute("text-label", "Class");
+        airspaceFieldClass.setAttribute("label", "Class");
         airspaceFieldSelect.appendChild(airspaceFieldClass)
         let airspaceFilterValue = document.createElement("calcite-combobox");
         airspaceFilterValue.setAttribute("id", "airspace-filter-value");
@@ -206,74 +149,7 @@ require([
         airspaceSwitchLabel.appendChild(airspaceSwitch);
         let airspaceFilterNode = [airspaceFieldSelect, airspaceFilterValue, airspaceSwitchLabel];
 
-        airspaceFieldSelect.addEventListener("calciteComboboxChange", (change) => {
-            $("#airspace-filter-value").empty();
-            let field = change.target.value;
-            uniqueValues({
-                layer: classAirspaceLyr,
-                field: field
-            }).then((response) => {
-                let unique = [];
-                response.uniqueValueInfos.forEach((val) => {
-                    unique.push(val.value);
-                });
-                unique.sort();
-                for (let item of unique) {
-                    $("#airspace-filter-value").append(
-                        "<calcite-combobox-item value='" + item + "' text-label='" + item + "'></calcite-combobox-item>"
-                    );
-                }
-            });
-        });
-
-        airspaceFilterValue.addEventListener("calciteComboboxChange", (selection) => {
-            let fieldSelect = $("#airspace-field-select")[0]
-            let field = fieldSelect.value;
-            let value = selection.target.value;
-            let valueList = [];
-            if (Array.isArray(value)) {
-                for (let v of value) {
-                    valueList.push("'" + v + "'");
-                }
-            } else {
-                value = "'" + value + "'";
-                valueList.push(value);
-            }
-            if (airspaceSwitch.checked == true) {
-                mapView.whenLayerView(classAirspaceLyr).then((layerView) => {
-                    layerView.filter = {
-                        where: field + " IN (" + valueList + ")"
-                    }
-                })
-            }
-        });
-
-        airspaceSwitch.addEventListener("calciteSwitchChange", (toggle) => {
-            let field = $("#airspace-field-select")[0].value;
-            let value = $("#airspace-filter-value")[0].value;
-            let valueList = [];
-            if (Array.isArray(value)) {
-                for (let v of value) {
-                    valueList.push("'" + v + "'");
-                }
-            } else {
-                value = "'" + value + "'";
-                valueList.push(value);
-            }
-            if (toggle.target.checked == true) {
-                mapView.whenLayerView(classAirspaceLyr).then((layerView) => {
-                    layerView.filter = {
-                        where: field + " IN (" + valueList + ")"
-                    }
-                });
-            } else if (toggle.target.checked == false) {
-                mapView.whenLayerView(classAirspaceLyr).then((layerView) => {
-                    layerView.filter = {
-                        where: "1=1"
-                    }
-                });
-            }
-        });
+        bindLayerFilter(classAirspaceLyr, airspaceFieldSelect, airspaceFilterValue, airspaceSwitch);
 
         // Fixes Filter
         let fixesFieldSelect = document.createElement("calcite-combobox");
@@ -306,7 +182,7 @@ require([
         navaidsFieldSelect.setAttribute("max-items", "3");
         let navaidsFieldClass = document.createElement("calcite-combobox-item");
         navaidsFieldClass.setAttribute("value", "CLASS_TXT");
-        navaidsFieldClass.setAttribute("text-label", "Class");
+        navaidsFieldClass.setAttribute("label", "Class");
         navaidsFieldSelect.appendChild(navaidsFieldClass)
         let navaidsFilterValue = document.createElement("calcite-combobox");
         navaidsFilterValue.setAttribute("id", "navaids-filter-value");
@@ -321,74 +197,7 @@ require([
         navaidsSwitchLabel.appendChild(navaidsSwitch);
         let navaidsFilterNode = [navaidsFieldSelect, navaidsFilterValue, navaidsSwitchLabel];
 
-        navaidsFieldSelect.addEventListener("calciteComboboxChange", (change) => {
-            $("#navaids-filter-value").empty();
-            let field = change.target.value;
-            uniqueValues({
-                layer: navaidsLyr,
-                field: field
-            }).then((response) => {
-                let unique = [];
-                response.uniqueValueInfos.forEach((val) => {
-                    unique.push(val.value);
-                });
-                unique.sort();
-                for (let item of unique) {
-                    $("#navaids-filter-value").append(
-                        "<calcite-combobox-item value='" + item + "' text-label='" + item + "'></calcite-combobox-item>"
-                    );
-                }
-            });
-        });
-
-        navaidsFilterValue.addEventListener("calciteComboboxChange", (selection) => {
-            let fieldSelect = $("#navaids-field-select")[0]
-            let field = fieldSelect.value;
-            let value = selection.target.value;
-            let valueList = [];
-            if (Array.isArray(value)) {
-                for (let v of value) {
-                    valueList.push("'" + v + "'");
-                }
-            } else {
-                value = "'" + value + "'";
-                valueList.push(value);
-            }
-            if (navaidsSwitch.checked == true) {
-                mapView.whenLayerView(navaidsLyr).then((layerView) => {
-                    layerView.filter = {
-                        where: field + " IN (" + valueList + ")"
-                    }
-                })
-            }
-        });
-
-        navaidsSwitch.addEventListener("calciteSwitchChange", (toggle) => {
-            let field = $("#navaids-field-select")[0].value;
-            let value = $("#navaids-filter-value")[0].value;
-            let valueList = [];
-            if (Array.isArray(value)) {
-                for (let v of value) {
-                    valueList.push("'" + v + "'");
-                }
-            } else {
-                value = "'" + value + "'";
-                valueList.push(value);
-            }
-            if (toggle.target.checked == true) {
-                mapView.whenLayerView(navaidsLyr).then((layerView) => {
-                    layerView.filter = {
-                        where: field + " IN (" + valueList + ")"
-                    }
-                });
-            } else if (toggle.target.checked == false) {
-                mapView.whenLayerView(navaidsLyr).then((layerView) => {
-                    layerView.filter = {
-                        where: "1=1"
-                    }
-                });
-            }
-        });
+        bindLayerFilter(navaidsLyr, navaidsFieldSelect, navaidsFilterValue, navaidsSwitch);
 
         //#endregion
     
@@ -397,30 +206,32 @@ require([
         // After map load, create a customized Layer List widget
         // Place in left pane layer-list div
         // Add custom actions for legend and item details
-        let layerList;
+        const layerList = document.getElementById("layer-list");
+        function createLayerLegend(layer) {
+            const legend = document.createElement("arcgis-legend");
+            legend.referenceElement = layerList.referenceElement;
+            legend.layerInfos = [{ layer }];
+            return legend;
+        }
 
-        mapView.when(() => {
-            layerList = new LayerList({
-                view: mapView,
-                container: "layer-list",
-                listItemCreatedFunction: (event) => {
+        layerList.listItemCreatedFunction = (event) => {
                     const item = event.item;
                     if (item.layer.url != null) {
                         item.actionsSections = [
                             [
                                 {
                                     title: "Legend",
-                                    className: "esri-icon-legend",
+                                    icon: "legend",
                                     id: "item-legend"
                                 },
                                 {
                                     title: "Filter",
-                                    className: "esri-icon-filter",
+                                    icon: "filter",
                                     id: "item-filter"
                                 },
                                 {
                                     title: "Item Details",
-                                    className: "esri-icon-description",
+                                    icon: "information",
                                     id: "item-details"
                                 }
                             ]
@@ -429,23 +240,22 @@ require([
 
                     if (item.layer.type != "group") {
                         item.panel = {
-                            className: "esri-icon-legend",
-                            content: "legend",
+                            icon: "legend",
+                            content: createLayerLegend(item.layer),
                             open: true
                         };
                     }
-                }
-            });
+        };
 
-            layerList.on("trigger-action", (event) => {
+        layerList.addEventListener("arcgisTriggerAction", ({ detail: event }) => {
                 const id = event.action.id;
                 if (id === "item-details") {
                     window.open(event.item.layer.url);
                 } else if (id === "item-legend") {
-                    event.item.panel.content = "legend"
-                    event.item.panel.className = "esri-icon-legend"
+                    event.item.panel.content = createLayerLegend(event.item.layer);
+                    event.item.panel.icon = "legend"
                 } else if (id === "item-filter") {
-                    event.item.panel.className = "esri-icon-filter"
+                    event.item.panel.icon = "filter"
                     if (event.item.title == "Existing Routes") {
                         event.item.panel.content = routeFilterNode;
                     } else if (event.item.title == "Class Airspace") {
@@ -458,41 +268,9 @@ require([
                         event.item.panel.content = navaidsFilterNode;
                     } 
                 }
-            });
         });
 
-        const compass = new Compass({
-            view: mapView
-        });
-
-        mapView.ui.add(compass, "top-left");
-
-        const search = new Search({
-            view: mapView,
-            container: "search-div"
-        });
-
-        const basemapGallery = new BasemapGallery({
-            view: mapView
-        });
-
-        const bgExpand = new Expand({
-            mapView,
-            content: basemapGallery,
-            expandIconClass: "esri-icon-basemap"
-        });
-
-        mapView.ui.add(bgExpand, { position: "bottom-left" });
-
-        const btn2d = $("#btn2d")[0];
-        const btn3d = $("#btn3d")[0];
-
-        mapView.ui.add(btn3d, { position: "bottom-left" });
-        sceneView.ui.add(btn2d, { position: "bottom-left" });
-
-        const uamFixEditor = new Editor({
-            view: mapView,
-            container: "fix-edit-form",
+        Object.assign(document.getElementById("fix-edit-form"), {
             layerInfos: [
                 {
                     layer: vertiportsLyr,
@@ -510,15 +288,10 @@ require([
                 visibleElements: {
                     elevation: false
                 }
-            },
-            visibleElements: {
-                settingsMenu: false
             }
         });
 
-        const vertiportEditor = new Editor({
-            view: mapView,
-            container: "vertiport-edit-form",
+        Object.assign(document.getElementById("vertiport-edit-form"), {
             layerInfos: [
                 {
                     layer: uamFixLyr,
@@ -536,174 +309,104 @@ require([
                 visibleElements: {
                     elevation: false
                 }
-            },
-            visibleElements: {
-                settingsMenu: false
             }
         });
 
-        mapView.when(() => {
-            const sketch = new Sketch({
-                layer: lineGraphicsLyr,
-                view: mapView,
-                creationMode: "update",
-                availableCreateTools: ["polyline"],
-                snappingOptions: {
-                    enabled: true,
-                    selfEnabled: false,
-                    featureSources: [
-                        {
-                            layer: navaidsLyr,
-                            enabled: true
-                        },
-                        {
-                            layer: fixesLyr,
-                            enabled: true
-                        },
-                        {
-                            layer: airportsLyr,
-                            enabled: true
-                        },
-                        {
-                            layer: vertiportsLyr,
-                            enabled: true
-                        },
-                        {
-                            layer: uamFixLyr,
-                            enabled: true
-                        }
-                    ]                
+        const measurementsToolbar = document.getElementById("measurements-toolbar");
+        const measurementButtons = {
+            distance: document.getElementById("distance-measure"),
+            area: document.getElementById("area-measure")
+        };
+        let activeMeasurement;
+        let measurementOperation = Promise.resolve();
+
+        function useMeasurement(tool) {
+            measurementOperation = measurementOperation.then(async () => {
+                if (activeMeasurement) {
+                    await activeMeasurement.clear();
+                    activeMeasurement.hidden = true;
+                    activeMeasurement = undefined;
                 }
-            });
-            //mapView.ui.add(sketch, { position: "top-right" });
-        });
-
-        const distMeasureBtn = $("#distance-measure");
-        const areaMeasureBtn = $("#area-measure");
-        const clearMeasurementsBtn = $("#clear-measure");
-        const measurementsToolbar = $("#measurements-toolbar")[0];
-
-        mapView.ui.add(measurementsToolbar, "top-right");
-
-        distMeasureBtn.on("click", () => {
-            clearMeasurements();
-            distanceMeasurement();
-        });
-
-        areaMeasureBtn.on("click", () => {
-            clearMeasurements();
-            areaMeasurement();
-        });
-
-        clearMeasurementsBtn.on("click", () => {
-            clearMeasurements();
-        });
-        const measurements = new Measurement({
-            linearUnit: "feet",
-            view: activeView
-        });
-
-        function distanceMeasurement() {
-            const type = activeView.type;
-            measurements.activeTool = type.toUpperCase() === "2D" ? "distance" : "direct-line";
-            distMeasureBtn[0].classList.add("active");
-            areaMeasureBtn[0].classList.remove("active");
+                for (const [name, button] of Object.entries(measurementButtons)) {
+                    button.active = name === tool;
+                }
+                if (tool) {
+                    activeMeasurement = document.getElementById(`${tool}-${activeView.type}`);
+                    activeMeasurement.hidden = false;
+                    await activeMeasurement.start();
+                }
+            }).catch((error) => console.error("Could not change the measurement tool:", error));
+            return measurementOperation;
         }
 
-        function areaMeasurement() {
-            measurements.activeTool = "area";
-            distMeasureBtn[0].classList.remove("active");
-            areaMeasureBtn[0].classList.add("active");
+        for (const [tool, button] of Object.entries(measurementButtons)) {
+            button.addEventListener("click", () => useMeasurement(tool));
         }
-
-        function clearMeasurements() {
-            distMeasureBtn[0].classList.remove("active");
-            areaMeasureBtn[0].classList.remove("active");
-            measurements.clear();
-        }
+        document.getElementById("clear-measure").addEventListener("click", () => useMeasurement());
 
         //#endregion
 
         //#region Pointer Hover X/Y/Z Coordinates
 
-        mapView.when(() => {
-            const elevation = new ElevationLayer({
-                url: "http://elevation3d.arcgis.com/arcgis/rest/services/WorldElevation3D/Terrain3D/ImageServer"
-            });
-            return elevation.load();
-        }).then((elevation) => {
-            elevation.createElevationSampler(mapView.extent)
-                .then((sampler) => {
-                    mapView.on("pointer-move", (move) => {
-                        let mapPt = mapView.toMap(move);
-                        let coordinates = sampler.queryElevation(mapPt)
-                        $("#pointer-coords").html("Lat: " + coordinates.latitude + "  Long: " + coordinates.longitude);
-                        // Bug where pointer elevation does not match elevation profile. Hide elevation until bug is resolved.
-                        // $("#pointer-coords").html("Lat: " + coordinates.latitude + "  Long: " + coordinates.longitude + "  Elev: " + (coordinates.z * 3.2808399) + " ft");
-                    });
-                });
+        mapView.on("pointer-move", (move) => {
+            const coordinates = mapView.toMap(move);
+            if (coordinates) {
+                $("#pointer-coords").text(`Lat: ${coordinates.latitude}  Long: ${coordinates.longitude}`);
+            }
         });
 
         //#endregion
 
         //#region 2D/3D Conversion
 
-        $("#btn2d").on("click", () => { switchView() });
+        $("#btn2d").on("click", () => switchView(mapElement));
+        $("#btn3d").on("click", () => switchView(sceneElement));
+        let switchingView = false;
 
-        $("#btn3d").on("click", () => { switchView() });
+        async function switchView(nextElement) {
+            if (switchingView || nextElement === activeViewElement) {
+                return;
+            }
+            switchingView = true;
+            nextElement.classList.add("activating-view");
+            nextElement.classList.remove("inactive-view");
+            try {
+                const is3D = nextElement === sceneElement;
+                const nextView = is3D ? await sceneReady : mapView;
+                await useMeasurement();
+                await activeViewElement.closePopup();
+                deactivateSketch();
+                nextView.viewpoint = activeView.viewpoint.clone();
 
-        function switchView () {
-            const is3D = activeView.type === "3d";
-            const activeViewpoint = activeView.viewpoint.clone();
-        
-            activeView.container = null;
-        
-            if (is3D) {
-                layerList.view = mapView;
+                map.basemap = is3D ? new Basemap({
+                    portalItem: { id: "0560e29930dc4d5ebeb58c635c0909c9" }
+                }) : "dark-gray-vector";
+                if (is3D) {
+                    to3DSymbology();
+                } else {
+                    to2DSymbology();
+                }
 
-                sceneView.ui.remove(measurementsToolbar);
-                mapView.ui.add(measurementsToolbar, "top-right");
-                measurements.view = mapView;
+                const sourceProfile = is3D ? elevationProfile : elevationProfile3D;
+                const targetProfile = is3D ? elevationProfile3D : elevationProfile;
+                targetProfile.geometry = sourceProfile.geometry;
+                sourceProfile.hidden = true;
 
-                mapView.viewpoint = activeViewpoint;
-                mapView.container = container;
-               
-                map.basemap = "dark-gray-vector";
-
-                to2DSymbology();
-
-                elevationProfile.input = elevationProfile3D.input;
-
-                activeView = mapView;
-
-                $("#elevation-profile").css("display", "block");
-                $("#elevation-profile3d").css("display", "none");
-                $("#create-route").css("display", "block")
-            } else {
-                layerList.view = sceneView;
-
-                mapView.ui.remove(measurementsToolbar);
-                sceneView.ui.add(measurementsToolbar, "top-right");
-                measurements.view = sceneView;
-
-                sceneView.viewpoint = activeViewpoint;
-                sceneView.container = container;
-
-                map.basemap = new Basemap({
-                    portalItem: {
-                        id: "0560e29930dc4d5ebeb58c635c0909c9"
-                    }
-                });
-
-                to3DSymbology();
-
-                elevationProfile3D.input = elevationProfile.input;
-
-                activeView = sceneView;
-
-                $("#elevation-profile").css("display", "none");
-                $("#elevation-profile3d").css("display", "block");
-                $("#create-route").css("display", "none")
+                activeViewElement.classList.add("inactive-view");
+                activeViewElement.inert = true;
+                nextElement.inert = false;
+                setProfileChartVisible(targetProfile, !sourceProfile.hideChart);
+                nextElement.append(measurementsToolbar);
+                layerList.referenceElement = nextElement;
+                document.getElementById("create-route").hidden = is3D;
+                activeViewElement = nextElement;
+                activeView = nextView;
+            } catch (error) {
+                nextElement.classList.add("inactive-view");
+                console.error("Could not switch the ArcGIS view:", error);
+            } finally {
+                nextElement.classList.remove("activating-view");
+                switchingView = false;
             }
         }
 
@@ -804,133 +507,15 @@ require([
 
         //#endregion
 
-        //#region Sync 2D/3D Views
-
-        const views = [mapView, sceneView];
-        let syncView;
-
-        const sync = (source) => {
-            if (!syncView || !syncView.viewpoint || syncView !== source) {
-                return;
-            }
-
-            for (const view of views) {
-                if (view !== syncView) {
-                    view.viewpoint = syncView.viewpoint;
-                }
-            }
-        };
-
-        for (const view of views) {
-            view.watch(["interacting", "animation"],
-            () => {
-                syncView = view;
-                sync(syncView);
-            });
-
-            view.watch("viewpoint", () => sync(view));
-        }
-
-        //#endregion
-
-        //#region Global Variables
-
-        let oid,
-            selectedFeature,
-            editor,
-            multipointVertices = [],
+        let multipointVertices = [],
             userLineColor,
-            routePoints = [],
-            routeName;
-
-        //#endregion
-
-        //#region Populate List of Existing Routes
-
-
-        //#endregion
+            routePoints = [];
 
         //#region Select Routes for Visibility
 
-        $("#existing-routes").on("calciteListItemSelect", (e) => {
-            routeName = e.target.label;
-            oid = parseInt(e.target.value);
-            let selectedArr = [];
-
-            //updateRouteRenderer(oid, routeSelected);
-
-            for (let i of e.currentTarget.selectedItems) {
-                selectedArr.push(i.label);
-            }
-
-            let wrappedInQuotes = selectedArr.map((routeName) => `'${routeName}'`);
-            let itemString = wrappedInQuotes.join(",");
-            
-            routing.createSelectedRoute(routeName);
-            
-            existingRoutesLyr.definitionExpression = "route_name IN (" + itemString + ")";
+        document.getElementById("existing-routes").addEventListener("calciteListItemSelect", (event) => {
+            routing.setRouteVisibility(event.target.label, event.target.selected);
         });
-
-        function updateRouteRenderer(objectId, routeSelected) {
-            let routeColor, geom, routeBufferName;
-
-            // Query routes for matching OID
-            existingRoutesLyr.queryFeatures(
-                {
-                    where: "route_name = '" + routeName + "'",
-                    outFields: ["*"],
-                    returnGeometry: true
-                }
-            ).then((r) => {
-                console.log(r);
-                // Set variables from the queried feature
-                routeColor = r.features[0].attributes.display_color;
-                geom = r.features[0].geometry;
-                routeBufferName = r.features[0].attributes.route_name;
-            }).then(() => {
-                if (routeSelected == true) {
-                    existingRoutesLyr.renderer.addUniqueValueInfo(
-                        {
-                            label: routeBufferName,
-                            value: objectId,
-                            symbol: {
-                                type: "simple-line",
-                                color: routeColor,
-                                width: 2
-                            }
-                        }
-                    );
-
-                    // Create a 0.6nm protection buffer around the selected route
-                    const buffer = geometryEngine.buffer(geom, 0.3, "nautical-miles");
-                    routeBufferLyr.add(
-                        new Graphic({
-                            geometry: buffer,
-                            symbol: {
-                                type: "simple-fill",
-                                color: [250, 165, 20, 0.25],
-                                outline: {
-                                    color: [0, 0, 0, 0.25],
-                                    width: 1
-                                }
-                            },
-                            attributes: {
-                                "route": objectId
-                            }
-                        })
-                    );
-                } else {
-                    // Remove the Unique Renderer Info for the deselected OID
-                    existingRoutesLyr.renderer.removeUniqueValueInfo(objectId);
-
-                    // Find the graphic for the route that was deslected and remove the corresponding buffer
-                    let removeGraphic = routeBufferLyr.graphics.find((g) => {
-                        return g.attributes.route === objectId;
-                    });
-                    routeBufferLyr.remove(removeGraphic);
-                }
-            });
-        }
 
         //#endregion
    
@@ -940,30 +525,28 @@ require([
         });
         map.layers.add(airspaceWindow);
 
+        const windowSketch = document.getElementById("cross-section-sketch");
+        Object.assign(windowSketch, {
+            layer: airspaceWindow,
+            availableCreateTools: ["polygon"],
+            defaultCreateOptions: { hasZ: true },
+            snappingOptions: {
+                enabled: true,
+                selfEnabled: false,
+                featureSources: [{ layer: classAirspaceLyr }]
+            },
+            tooltipOptions: { enabled: true },
+            labelOptions: { enabled: true }
+        });
         $("#create-cross-section").on("click", () => {
-            if (activeView.type == "3d") {
-                const windowSketch = new Sketch({
-                    view: sceneView,
-                    layer: airspaceWindow,
-                    availableCreateTools: ["polygon"],
-                    defaultCreateOptions: { hasZ: true },
-                    snappingOptions: {
-                        enabled: true,
-                        selfEnabled: false,
-                        featureSources: [{ layer: classAirspaceLyr }]
-                    },
-                    tooltipOptions: { enabled: true },
-                    labelOptions: { enabled: true }
-                });
-
-                sceneView.ui.add(windowSketch, "top-right");
-
-                windowSketch.on("create", (w) => {
-                    if (w.state === "complete") {
-                        let windowGeometry = w.graphic.geometry;
-
-                        intersectingFlights(windowGeometry);
-                    }
+            if (activeViewElement === sceneElement) {
+                windowSketch.hidden = false;
+            }
+        });
+        windowSketch.addEventListener("arcgisCreate", ({ detail }) => {
+            if (detail.state === "complete") {
+                intersectingFlights(detail.graphic.geometry).catch((error) => {
+                    console.error("Could not calculate the airspace cross-section:", error);
                 });
             }
         });
@@ -1014,38 +597,20 @@ require([
         }
 
         async function queryADSB(query) {
-            try {
-                let results = await adsbTracks.queryFeatures(query); 
-                let intersectingFlights = results.features.map((feature) => ({
-                        attributes: {
-                            aircraft_id: feature.attributes.hex.toUpperCase(),
-                            callsign: feature.attributes.START_flight,
-                            aircraft_model: feature.attributes.START_t,
-                            airline: "",
-                            departure_apt: "",
-                            arrival_apt: "",
-                            data_source: feature.attributes.START_type.toUpperCase()
-                        }
-                }));
-                return intersectingFlights;
-            } catch (error) {
-                console.log(error);
-            }
+            const results = await adsbTracks.queryFeatures(query);
+            return results.features.map((feature) => ({
+                attributes: {
+                    aircraft_id: feature.attributes.hex.toUpperCase(),
+                    callsign: feature.attributes.START_flight,
+                    aircraft_model: feature.attributes.START_t,
+                    airline: "",
+                    departure_apt: "",
+                    arrival_apt: "",
+                    data_source: feature.attributes.START_type.toUpperCase()
+                }
+            }));
         }
 
-        // $("#create-cross-section").on("click", () => {
-        //     sceneView.on("click", (event) => {
-        //         sceneView.hitTest(event)
-        //             .then((response) => {
-        //                 if (response.results.length) {
-        //                     const graphic = response.results[0].graphic;
-
-        //                     console.log(graphic.geometry.type);
-        //                     console.log(response.results)
-        //                 }
-        //             })
-        //     })
-        // })
         //#endregion
 
         //#region Create New Route
@@ -1054,7 +619,7 @@ require([
         $("#create-fix").on("click", () => {
             $("#fix-edit-form").css("display", "contents");
             $("#fix-popover-button").css("display", "block");
-            mapView.popup.close();
+            mapElement.closePopup();
         });
 
         // Close Fix Creator Widget
@@ -1064,7 +629,7 @@ require([
         $("#create-vertiport").on("click", () => {
             $("#vertiport-edit-form").css("display", "contents");
             $("#vertiport-popover-button").css("display", "block");
-            mapView.popup.close();
+            mapElement.closePopup();
         });
 
         // Close Vertiport Creator Widget
@@ -1076,11 +641,10 @@ require([
             $("#color-picker-panel").css("display", "grid");
             $("#confirm-color").css("display", "block");
             multipointVertices = [];
-            elevationProfile.input = null;
-            elevationProfile.visibleElements.legend = true;
-            elevationProfile.visibleElements.chart = true;
+            elevationProfile.geometry = null;
+            setProfileChartVisible(elevationProfile, true);
             $("#waypoint-list").css("display", "none");
-            mapView.popup.close();
+            mapElement.closePopup();
         });
 
         // Confirm the selected line color
@@ -1120,6 +684,15 @@ require([
             pointSketchViewModel.create("multipoint", { hasZ: true });
             $("#add-route-vertices")[0].disabled = true;
         });
+
+        function addRouteWaypoint(point) {
+            routePoints.push(point);
+            routing.nextTableRow(point);
+            if (routePoints.length >= 2) {
+                routing.drawPrelimPath(routePoints.map((waypoint) => waypoint.slice(0, 3)), userLineColor);
+                document.getElementById("complete-route").disabled = false;
+            }
+        }
 
         // After add vertices is clicked, the sketch view model becomes active and starts creating a multipoint collection
         pointSketchViewModel.on("create", (e) => {
@@ -1174,10 +747,7 @@ require([
 
                                 let point = [e.toolEventInfo.added[0][0], e.toolEventInfo.added[0][1], elevation.geometry.z, vert_id];
 
-                                routePoints.push(point);
-
-                                routing.nextTableRow(point);
-                                routing.drawPrelimPath(routePoints.map(points => points.slice(0,3)), userLineColor, elevationProfile);
+                                addRouteWaypoint(point);
                             }).catch((error)  => {
                                 console.error("Error querying layers:", error);
                             });
@@ -1234,10 +804,7 @@ require([
     
                                     let point = [e.toolEventInfo.added[0][0], e.toolEventInfo.added[0][1], elevation.geometry.z, vert_id];
     
-                                    routePoints.push(point);
-    
-                                    routing.nextTableRow(point);
-                                    routing.drawPrelimPath(routePoints.map(points => points.slice(0,3)), userLineColor, elevationProfile);
+                                    addRouteWaypoint(point);
                                 }).catch((error)  => {
                                     console.error("Error querying layers:", error);
                                 });
@@ -1245,9 +812,6 @@ require([
                             console.error("Error querying elevation:", error);
                         });
 
-                    if (routePoints.length > 1) {
-                        $("#complete-route")[0].disabled = false;
-                    }
                 }
             }
         });
@@ -1333,7 +897,7 @@ require([
 
             drawPath(multipointVertices);
 
-            elevationProfile.input = graphic;
+            elevationProfile.geometry = graphic.geometry;
         });
 
         function drawPath (vertices) {
@@ -1356,7 +920,7 @@ require([
             });
 
             mapView.graphics.add(graphic);
-            elevationProfile.input = graphic;
+            elevationProfile.geometry = graphic.geometry;
         }
 
         $("#complete-route").on("click", (e) => {
@@ -1371,10 +935,19 @@ require([
             $("#route-save-modal")[0].open = true;
         });
 
-        $("#route-save").on("click", () => {
-            routing.saveNewRoute(routePoints, userLineColor);
-            pointSketchViewModel.cancel();
-            routePoints = [];
+        $("#route-save").on("click", async (event) => {
+            const button = event.currentTarget;
+            button.disabled = true;
+            try {
+                await routing.saveNewRoute(routePoints, userLineColor);
+                pointSketchViewModel.cancel();
+                routePoints = [];
+                multipointVertices = [];
+            } catch (error) {
+                console.error("Could not save the new route:", error);
+            } finally {
+                button.disabled = false;
+            }
         });
 
         $("#cancel-vertices").on("click", () => {
@@ -1397,59 +970,48 @@ require([
             $("#edit-vertices")[0].disabled = true;
 
             mapView.graphics.removeAll(); // remove incomplete route
-            elevationProfile.input = null; // clear elevation profile graphic
-            elevationProfile.visibleElements.legend = false;
-            elevationProfile.visibleElements.chart = false;
+            elevationProfile.geometry = null;
+            setProfileChartVisible(elevationProfile, false);
         }
 
         //#endregion
 
         //#region Select Existing Route
 
-        mapView.on("click", (e) => {
-            const opts = {
-               include: existingRoutesLyr
-            };
-
-            mapView.hitTest(e, opts)
-                .then((r) => {
-                    if (r.results.length) {
-                        selectExistingRoute(r.results[0].graphic, r.results[0].graphic.geometry.paths[0], r.results[0].graphic.attributes.navReference, "2D");
+        function bindRouteSelection(viewElement, view) {
+            view.on("click", async (event) => {
+                try {
+                    const { results } = await view.hitTest(event, { include: existingRoutesLyr });
+                    const graphic = results.find((result) => result.type === "graphic")?.graphic;
+                    if (graphic && viewElement === activeViewElement) {
+                        deactivateSketch();
+                        selectExistingRoute(graphic);
+                        await viewElement.openPopup({ features: [graphic] });
                     }
-                });
+                } catch (error) {
+                    console.error("Could not select an existing route:", error);
+                }
+            });
+        }
+
+        bindRouteSelection(mapElement, mapView);
+        sceneReady.then((view) => bindRouteSelection(sceneElement, view), () => {
+            // Scene startup reports its own error.
         });
 
-        sceneView.on("click", (e) => {
-            const opts = {
-                include: existingRoutesLyr
-            };
-
-            sceneView.hitTest(e, opts)
-                .then((r) => {
-                    if (r.results.length) {
-                        selectExistingRoute(r.results[0].graphic, r.results[0].graphic.geometry.paths[0], r.results[0].graphic.attributes.navReference, "3D");
-                    }
-                });
-        });
-
-        function selectExistingRoute(graphic, path, navReference, dimensions) {
+        function selectExistingRoute(graphic) {
             selectedFeatureForm(graphic.attributes);
-            selectedFeatureTable(path, navReference);
-            selectedFeatureProfile(path);
+            selectedFeatureTable(graphic.geometry.paths[0], graphic.attributes.navReference);
+            for (const profile of [elevationProfile, elevationProfile3D]) {
+                profile.geometry = graphic.geometry;
+                setProfileChartVisible(profile, true);
+            }
 
             $("#right-panel-heading").css("display", "none");
             $("#edit-form").css("display", "flex");
             $("#waypoint-list").css("display", "block");
 
-            if (dimensions == "2D") {
-                mapView.openPopup({
-                    features: [graphic]
-                });
-            } else if (dimensions == "3D") {
-                sceneView.openPopup({
-                    features: [graphic]
-                });
-            }         
+            updatePopupContent();
         }
 
         function selectedFeatureForm(attributes) {
@@ -1457,6 +1019,7 @@ require([
             $("#depart-fac").val(attributes.departing_fac);
             $("#arrive-fac").val(attributes.arriving_fac);
             $("#color-picker").val(attributes.display_color);
+            $("#display-color").val(attributes.display_color);
             $("#display-color-button").text(attributes.display_color);
         }
 
@@ -1560,60 +1123,36 @@ require([
             }
         }
 
-        function selectedFeatureProfile (vertices) {
-            let polyline = new Polyline({
-                hasZ: true,
-                spatialReference: { wkid: 3857 },
-                paths: vertices
-            });
-
-            const graphic = new Graphic({
-                geometry: polyline,
-                symbol: {
-                    type: "simple-line",
-                    color: "#008B8B",
-                    width: "0",
-                    style: "short-dash"
-                }
-            });
-
-            elevationProfile.input = graphic;
-            elevationProfile3D.input = graphic;
-            elevationProfile.visibleElements.legend = true;
-            elevationProfile.visibleElements.chart = true;
-        }
-
         //#endregion
 
         //#region Edit Existing Route
 
-        // Editing in 2D
-        reactiveUtils.on(
-            () => mapView.popup,
-            "trigger-action",
-            (e) => {
-                if (e.action.id === "edit-attributes") {
-                    $("#button-row").css("display", "flex");
-                    editRouteAttributes(mapView.popup.selectedFeature);
-                    dynamicNavReference = mapView.popup.selectedFeature.attributes.navReference;
-                } else if (e.action.id === "delete-route") {
-                    routing.deleteRoute(mapView.popup.selectedFeature.attributes.route_name);
+        function bindRouteActions(viewElement) {
+            const popup = viewElement.popupElement;
+            popup.addEventListener("arcgisTriggerAction", ({ detail }) => {
+                const graphic = popup.selectedFeature;
+                if (!graphic || viewElement !== activeViewElement) {
+                    return;
                 }
-            }
-        );
+                if (detail.action.id === "edit-attributes") {
+                    editRouteAttributes(graphic).catch((error) => {
+                        deactivateSketch();
+                        console.error("Could not start editing the route:", error);
+                    });
+                } else if (detail.action.id === "delete-route" && viewElement === mapElement) {
+                    routing.deleteRoute(graphic.attributes.route_name);
+                }
+            });
+        }
 
-        $("#cancel-edits").on("click", () => {
-            $("#button-row").css("display", "none");
-            
-            $("#display-color-button").attr("disabled", true);
-            $("#edit-route-name").attr("read-only", true);
-            $("#depart-fac").attr("read-only", true);
-            $("#arrive-fac").attr("read-only", true);
-
-            deactivateSketch();
+        bindRouteActions(mapElement);
+        sceneReady.then(() => bindRouteActions(sceneElement), () => {
+            // Scene startup reports its own error.
         });
 
-        $("#save-edits").on("click", () => {
+        $("#cancel-edits").on("click", deactivateSketch);
+
+        $("#save-edits").on("click", async (event) => {
             let table = document.getElementById("waypoint-table"),
                 rows = table.getElementsByTagName("tr"),
                 newVertices = [],
@@ -1639,72 +1178,63 @@ require([
                 newVertices.push(coord);
             }
 
-            routing.saveRouteEdits(newVertices);
-        });
-
-        let routeEditSketch = new Sketch({
-            view: mapView,
-            creationMode: "update",
-            availableCreateTools: [],
-            defaultUpdateOptions: {
-                tool: "reshape",
-                enableZ: true,
-                enableScaling: false,
-                enableRotation: false,
-                toggleToolOnClick: false,
-                reshapeOptions: {
-                    shapeOperation: "none"
-                }
-            },
-            visibleElements: {
-                duplicateButton: false
+            const button = event.currentTarget;
+            button.disabled = true;
+            try {
+                await routing.saveRouteEdits(newVertices);
+                deactivateSketch();
+            } catch (error) {
+                console.error("Could not save the route edits:", error);
+            } finally {
+                button.disabled = false;
             }
         });
 
-        let dynamicNavReference;
-        routeEditSketch.on("update", (e) => {
-            if (e.state === 'active') {
-                elevationProfile.input = e.graphics[0];
-                // selectedFeatureTable(e.graphics[0].geometry.paths[0], e.graphics[0].attributes.navReference);
-                updateSelectedFeatureTable(e.graphics[0].geometry.paths[0], dynamicNavReference, e.toolEventInfo.type)
-                console.log(e)
-            } else if (e.state === 'complete') {
-                elevationProfile.input = e.graphics[0];
-                selectedFeatureTable(e.graphics[0].geometry.paths[0], e.graphics[0].attributes.navReference);
-            }
-        });
+        let routeEditSketch;
+        const routeUpdateOptions = {
+            tool: "reshape",
+            enableZ: true,
+            enableScaling: false,
+            enableRotation: false,
+            toggleToolOnClick: false,
+            reshapeOptions: { shapeOperation: "none" }
+        };
 
-        function deactivateSketch() {
-            routeEditGraphicLyr.removeAll();
-            routeEditSketch.layer = [];
-            mapView.popup.close();
-        }
-
-        // Listen for map view click events
-        mapView.on("click", (e) => {
-            let opts = {
-                include: [
-                    airportsLyr,
-                    classAirspaceLyr,
-                    fixesLyr,
-                    navaidsLyr,
-                    obstaclesLyr,
-                    vertiportsLyr,
-                    existingRoutesLyr,
-                    uamLyr,
-                    lineGraphicsLyr,
-                    pointGraphicsLyr,
-                    routeBufferLyr
-                ]
-            };
-
-            mapView.hitTest(e, opts).then((r) => {
-                let results = r.results;
-                if (results.length > 0) {;
-                    deactivateSketch();
+        function createRouteEditSketch(view, navReference) {
+            const sketch = new SketchViewModel({
+                view,
+                layer: routeEditGraphicLyr,
+                creationMode: "update",
+                updateOnGraphicClick: false
+            });
+            sketch.on("update", ({ state, graphics, toolEventInfo }) => {
+                if (state === "active" || state === "complete") {
+                    const geometry = graphics[0].geometry;
+                    elevationProfile.geometry = geometry;
+                    elevationProfile3D.geometry = geometry;
+                    if (state === "active" && toolEventInfo) {
+                        updateSelectedFeatureTable(geometry.paths[0], navReference, toolEventInfo.type);
+                    } else if (state === "complete") {
+                        selectedFeatureTable(geometry.paths[0], navReference);
+                    }
                 }
             });
-        });
+            return sketch;
+        }
+
+        function deactivateSketch() {
+            if (!routeEditSketch) {
+                return;
+            }
+            routeEditSketch.cancel();
+            routeEditSketch.destroy();
+            routeEditSketch = undefined;
+            routeEditGraphicLyr.removeAll();
+            $("#button-row").hide();
+            $("#display-color-button")[0].disabled = true;
+            $("#depart-fac")[0].readOnly = true;
+            $("#arrive-fac")[0].readOnly = true;
+        }
 
         $("#display-color-button").on("click", () => {
             $("#color-picker-panel").css("display", "grid");
@@ -1719,13 +1249,14 @@ require([
             $("#confirm-color-edit").css("display", "none");
         });
 
-        function editRouteAttributes(graphic) {
-            mapView.popup.close();
-            
-            $("#display-color-button").removeAttr("disabled");
-            $("#edit-route-name").removeAttr("read-only");
-            $("#depart-fac").removeAttr("read-only");
-            $("#arrive-fac").removeAttr("read-only");
+        async function editRouteAttributes(graphic) {
+            await activeViewElement.closePopup();
+            deactivateSketch();
+            selectExistingRoute(graphic);
+            $("#button-row").css("display", "flex");
+            $("#display-color-button")[0].disabled = false;
+            $("#depart-fac")[0].readOnly = false;
+            $("#arrive-fac")[0].readOnly = false;
 
             let editableGraphic = graphic.clone();
 
@@ -1738,155 +1269,11 @@ require([
 
             routeEditGraphicLyr.add(editableGraphic);
             
-            routeEditSketch.layer = routeEditGraphicLyr;
-
-            routeEditSketch.update([editableGraphic], {
-                tool: "reshape",
-                enableZ: true,
-                enableScaling: false,
-                enableRotation: false,
-                toggleToolOnClick: false,
-                reshapeOptions: {
-                    shapeOperation: "none"
-                }
-            });
-
-            // if (!editor.activeWorflow) {
-            //     mapView.popup.visible = false;
-
-            //     editor.startUpdateWorkflowAtFeatureEdit(
-            //         mapView.popup.selectedFeature
-            //     );
-
-            //     mapView.ui.add(editor, "bottom-right");
-            // }
-
-            // reactiveUtils.when(
-            //     () => editor.viewModel.state === "ready",
-            //     () => {
-            //         mapView.ui.remove(editor);
-            //         mapView.popup.open(
-            //             {
-            //                 features: [selectedFeature],
-            //                 shouldFocus: true
-            //             }
-            //         );
-            //         $("#save-edits").css("display", "none");
-            //     }
-            // );
-
-            // console.log(mapView.popup.selectedFeature);
-        }
-
-        // Editing in 3D
-        reactiveUtils.on(
-            () => sceneView.popup,
-            "trigger-action",
-            (e) => {
-                if (e.action.id === "edit-attributes") {
-                    $("#button-row").css("display", "flex");
-                    
-                    editRouteAttributes3d();
-                }
-            }
-        );
-
-        sceneView.when(() => {
-            editor = new Editor({
-                view: sceneView,
-                visibleElements: {
-                    snappingControls: false,
-                    sketchTooltipControls: false
-                },
-                snappingOptions: {
-                    enabled: true,
-                    selfEnabled: false,
-                    featureSources: [
-                        {
-                            layer: navaidsLyr,
-                            enabled: true
-                        },
-                        {
-                            layer: fixesLyr,
-                            enabled: true
-                        },
-                        {
-                            layer: airportsLyr,
-                            enabled: true
-                        },
-                        {
-                            layer: vertiportsLyr,
-                            enabled: true
-                        },
-                        {
-                            layer: uamFixLyr,
-                            enabled: true
-                        }
-                    ]
-                },
-                tooltipOptions: { enabled: true },
-                labelOptions: { enabled: true },
-                container: document.createElement("div"),
-                layerInfos: [
-                    {
-                        layer: existingRoutesLyr,
-                        formTemplate: {
-                            title: "Route Attributes",
-                            description: "Enter or Modify all route attributes below.",
-                            elements: [
-                                {
-                                    type: "field",
-                                    fieldName: "route_name",
-                                    label: "Route Name"
-                                },
-                                {
-                                    type: "field",
-                                    fieldName: "departing_fac",
-                                    label: "Departing Facility"
-                                },
-                                {
-                                    type: "field",
-                                    fieldName: "arriving_fac",
-                                    label: "Arriving Facility"
-                                }
-                            ]
-                        }
-                    }
-                ]
-            });
-        });
-
-        function editRouteAttributes3d () {
-            if (!editor.activeWorflow) {
-                sceneView.popup.visible = false;
-
-                editor.startUpdateWorkflowAtFeatureEdit(
-                    sceneView.popup.selectedFeature
-                );
-
-                sceneView.ui.add(editor, "bottom-right");
-            }
-
-            reactiveUtils.when(
-                () => editor.viewModel.state === "ready",
-                () => {
-                    sceneView.ui.remove(editor);
-                    sceneView.popup.open(
-                        {
-                            features: [selectedFeature],
-                            shouldFocus: true
-                        }
-                    );
-                    $("#button-row").css("display", "none");
-                }
-            );
+            routeEditSketch = createRouteEditSketch(activeView, [...graphic.attributes.navReference]);
+            await routeEditSketch.update([editableGraphic], routeUpdateOptions);
         }
 
         //#endregion
-
-        elevationProfile.watch("results", (results) => {
-            console.log(results);
-        });
 
         const panel = $("#panel")[0];
         const shellPanel = $("#panel-start")[0];
@@ -1953,37 +1340,47 @@ require([
 
         $("#right-panel-launch").on("click", () => {
             newWindow = window.open("route-panel.html", "_blank", "width=500,height=600");
-            $("#panel-end").css("display", "none");
-
-            newWindow.onload = () => {
-                const $newWindow = $(newWindow.document);
-
-                const panelContent = $("#panel-end").html();
-                $newWindow.find('#panel-container').html(panelContent);
-                
-                $("#panel-end").find("calcite-input").each(() => {
-                    const name = $(this).attr("name");
-                    const value = $(this).val();
-        
-                    $newWindow.find(`[name="${name}"]`).val(value);
-                });
-            };
-
-            window.addEventListener("message", (event) => {
-                if (event.data === "closePanel") {
-                    $("#panel-end").css("display", "block");
-                }
-            });
-
-            newWindow.opener = window;
+            if (!newWindow) {
+                console.error("The browser blocked the route details window.");
+                return;
+            }
+            $("#panel-end").hide();
         });
-        
+
+        window.addEventListener("message", (event) => {
+            if (event.source !== newWindow || event.origin !== window.location.origin) {
+                return;
+            }
+            if (event.data === "routePanelReady") {
+                updatePopupContent();
+            } else if (event.data === "closePanel") {
+                restoreRoutePanel();
+            }
+        });
+
+        window.addEventListener("focus", () => {
+            if (newWindow?.closed) {
+                restoreRoutePanel();
+            }
+        });
+
+        function restoreRoutePanel() {
+            $("#panel-end").show();
+            newWindow = undefined;
+        }
+
         function updatePopupContent() {
             if (newWindow && !newWindow.closed) {
-                const updatedContent = $("#panel-end").html();
-                newWindow.postMessage({ action: 'updateContent', content: updatedContent }, "*");
+                const panel = document.getElementById("panel-end");
+                const copy = panel.cloneNode(true);
+                copy.querySelector("#right-panel-launch").remove();
+                for (const input of panel.querySelectorAll("calcite-input-text")) {
+                    copy.querySelector(`#${input.id}`).setAttribute("value", input.value);
+                }
+                newWindow.postMessage({ action: "updateContent", content: copy.innerHTML }, window.location.origin);
             }
         }
 
-    }
-)
+}
+
+initializeApplication();

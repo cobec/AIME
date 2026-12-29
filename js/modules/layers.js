@@ -2,32 +2,33 @@
  * Copyright (c) 2024. Cobec Consulting Incorporated
  *******************************************************************************/
 
-define([
-    "esri/rest/support/FeatureSet",
-    "esri/layers/FeatureLayer",
-    "esri/layers/GeoJSONLayer",
-    "esri/layers/GraphicsLayer",
-    "esri/Map",
-    "esri/portal/Portal",
-    "js/modules/userAuthentication.js",
-], (FeatureSet, FeatureLayer, GeoJSONLayer, GraphicsLayer, Map, Portal, userAuthentication) => {
+import { authenticateUser } from "./userAuthentication.js";
 
-    userAuthentication.authenticateUser();
+const [FeatureLayer, GraphicsLayer, Map, Portal] = await $arcgis.import([
+    "@arcgis/core/layers/FeatureLayer.js",
+    "@arcgis/core/layers/GraphicsLayer.js",
+    "@arcgis/core/Map.js",
+    "@arcgis/core/portal/Portal.js"
+]);
 
+authenticateUser().then(async () => {
     const portal = new Portal({
         url: "https://cobecconsulting.maps.arcgis.com/"
     });
 
-    // Load Portal to fetch user information
-    portal.load().then(() => {
-        const user = portal.user;
-        $("#userId")[0].username = user.username;
-        $("#userId")[0].fullName = user.fullName;
-        $("#userId")[0].thumbnail = user.thumbnailUrl;
-        console.log(user);
-    }).catch((error) => {
-        console.error("Error loading portal or user not authenticated:", error);
+    await Promise.all([portal.load(), customElements.whenDefined("calcite-navigation-user")]);
+    const user = portal.user;
+    if (!user) {
+        throw new Error("The portal did not return a signed-in user.");
+    }
+    Object.assign(document.getElementById("userId"), {
+        username: user.username,
+        fullName: user.fullName,
+        thumbnail: user.thumbnailUrl
     });
+}).catch((error) => {
+    console.error("Could not load the ArcGIS portal user:", error);
+});
 
     const airportsLyr = new FeatureLayer({
         url: "https://services3.arcgis.com/rKjecbIat1XHvd9J/arcgis/rest/services/UAM_NASR/FeatureServer/1",
@@ -668,9 +669,7 @@ define([
         ]
     });
 
-    return {
-        map: map,
-        layers: {
+    const layers = {
             airportsLyr: airportsLyr,
             classAirspaceLyr: classAirspaceLyr,
             fixesLyr: fixesLyr,
@@ -683,14 +682,13 @@ define([
             LARoutesLyr: LARoutesLyr,
             adsbMessages: adsbMessages,
             adsbTracks: adsbTracks
-        },
-        graphicsLayers: {
+    };
+    const graphicsLayers = {
             editVertiLyr: editVertiLyr,
             lineGraphicsLyr: lineGraphicsLyr,
             pointGraphicsLyr: pointGraphicsLyr,
             routeBufferLyr: routeBufferLyr,
             routeEditGraphicLyr: routeEditGraphicLyr
-        }
     };
-    
-});
+
+export { map, layers, graphicsLayers };

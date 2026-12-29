@@ -2,13 +2,12 @@
  * Copyright (c) 2024. Cobec Consulting Incorporated
  *******************************************************************************/
 
-define([
-    "esri/identity/OAuthInfo",
-    "esri/identity/IdentityManager"
-], (OAuthInfo, esriId) => {
+const [OAuthInfo, esriId] = await $arcgis.import([
+    "@arcgis/core/identity/OAuthInfo.js",
+    "@arcgis/core/identity/IdentityManager.js"
+]);
 
-    const userAuthenticationModule = [];
-
+export async function authenticateUser() {
     const info = new OAuthInfo({
         appId: "ewP4KhzNqP19llp8",
         portalUrl: "https://cobec.maps.arcgis.com",
@@ -17,17 +16,6 @@ define([
         popup: false
     });
 
-    userAuthenticationModule.authenticateUser = () => {
-        esriId.getCredential(info.portalUrl + "/sharing"); 
-        esriId.registerOAuthInfos([info]);
-        esriId.checkSignInStatus(info.portalUrl + "/sharing")
-            .then(() => {
-                console.log("Sign In Successful.");
-            }).catch(() => {
-                console.log("User not signed in.")
-            });
-    };
-
-    return userAuthenticationModule;
-
-});
+    esriId.registerOAuthInfos([info]);
+    await esriId.getCredential(`${info.portalUrl}/sharing`);
+}

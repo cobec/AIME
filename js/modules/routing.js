@@ -2,27 +2,27 @@
  * Copyright (c) 2024. Cobec Consulting Incorporated
  *******************************************************************************/
 
-define([
-    "js/modules/mapConfiguration.js",
-    "js/modules/layers.js",
-    "esri/geometry/Point",
-    "esri/geometry/Polyline",
-    "esri/geometry/Multipoint",
-    "esri/Graphic",
-    "esri/geometry/geometryEngine"
-], (mapConfiguration, layerConfiguration, Point, Polyline, Multipoint, Graphic, geometryEngine) => {
+import { mapElement, mapView } from "./mapConfiguration.js";
+import { layers, graphicsLayers } from "./layers.js";
+import { elevationProfile, elevationProfile3D, setProfileChartVisible } from "./elevationProfile.js";
 
-    // Pull variables from other modules as needed
-    const mapView = mapConfiguration.mapView;
-    const sceneView = mapConfiguration.sceneView;
-    const uamLyr = layerConfiguration.layers.uamLyr;
-    const existingRoutesLyr = layerConfiguration.layers.existingRoutesLyr;
-    const pointGraphicsLyr = layerConfiguration.graphicsLayers.pointGraphicsLyr;
-    const routeBufferLyr = layerConfiguration.graphicsLayers.routeBufferLyr;
+const [Point, Polyline, Graphic, lengthOperator, bufferOperator] = await $arcgis.import([
+    "@arcgis/core/geometry/Point.js",
+    "@arcgis/core/geometry/Polyline.js",
+    "@arcgis/core/Graphic.js",
+    "@arcgis/core/geometry/operators/geodeticLengthOperator.js",
+    "@arcgis/core/geometry/operators/bufferOperator.js"
+]);
 
-    mapView.when(() => {
-        elevationProfile = mapView.elevationProfile;
-    });
+await lengthOperator.geodeticLengthLoad();
+
+const { uamLyr, existingRoutesLyr } = layers;
+const { pointGraphicsLyr, routeBufferLyr } = graphicsLayers;
+const pendingRoutes = new Map();
+
+function routeLength(polyline) {
+    return lengthOperator.geodeticLengthExecute(polyline, { unit: "nautical-miles" }).toFixed(2);
+}
 
     function nextTableRow(vertice) {
         // Create a point object with the easting/northing to be able to grab the decimal lat/long
@@ -55,7 +55,7 @@ define([
         nextNav.setAttribute("contentEditable", "true");
     }
 
-    function drawPrelimPath(points, lineColor, elevationProfile) {
+    function drawPrelimPath(points, lineColor) {
         // Clear any existing graphics from the view
         mapView.graphics.removeAll();
 
@@ -81,14 +81,20 @@ define([
         mapView.graphics.add(graphic);
         
         // Set the graphic as the line for the elevation profile
-        elevationProfile.input = graphic;
+        elevationProfile.geometry = graphic.geometry;
     }
 
-    function saveNewRoute(points, lineColor) {
+    async function saveNewRoute(points, lineColor) {
+        const routeNameInput = document.getElementById("route-name");
+        const route_name = routeNameInput.value.trim();
+        if (!route_name || points.length < 2) {
+            routeNameInput.status = route_name ? "idle" : "invalid";
+            throw new Error("A route requires a name and at least two waypoints.");
+        }
+        routeNameInput.status = "idle";
         let addPoints = [];
         let path = [];
         let point_seq = 10;
-        let route_name = $("#route-name")[0].value
 
         for (let p of points) {
             path.push([p[0], p[1], p[2]]);
@@ -104,12 +110,11 @@ define([
             geometry: polyline
         });
 
-        elevationProfile.input = profileLine;
-        elevationProfile.visibleElements.legend = true;
-        elevationProfile.visibleElements.chart = true;
+        elevationProfile.geometry = profileLine.geometry;
+        setProfileChartVisible(elevationProfile, true);
 
         // Calculate the distance of the route
-        let distance = geometryEngine.geodesicLength(polyline, "nautical-miles").toFixed(2);
+        let distance = routeLength(polyline);
 
         // Loop through the line vertices and create new point graphics for each
         for (let p of points) {
@@ -148,9 +153,12 @@ define([
         };
 
         // Send the edits to the server and then update the view
-        uamLyr.applyEdits(edits)
+        return uamLyr.applyEdits(edits)
             .then((r) => {
-                console.log(r);
+                const failed = r.addFeatureResults.find((result) => result.error);
+                if (failed) {
+                    throw failed.error;
+                }
 
                 // Start array of oid's to display
                 let selectedArr = [route_name];
@@ -159,10 +167,6 @@ define([
                 for (let i of $("#existing-routes")[0].selectedItems) {
                     selectedArr.push(i.label);
                 }
-
-                // Create the expression that has the oid's wrapped in quotes and joined by a comma
-                let expression = "route_name IN (" + selectedArr.map(routeName => `'${routeName}'`).join(",") + ")";
-                existingRoutesLyr.definitionExpression = expression;
 
                 $("#route-name")[0].value = "";
                 $("#route-arr")[0].value = "";
@@ -175,8 +179,6 @@ define([
                 $("#waypoint-list").css("display", "none");
                 $("#save")[0].disabled = true;
                 $("#route-toolbar").css("display", "none");
-
-                multipointVertices = [];
 
                 pointGraphicsLyr.removeAll();
 
@@ -197,19 +199,19 @@ define([
         let addPoints = [];
         let updatePoints = [];
         let deletePoints = [];
-        let routeName = $("#edit-route-name")[0].value;
+        let routeName = $("#form-route-name")[0].value;
         let depFac = $("#depart-fac")[0].value;
         let arrFac = $("#arrive-fac")[0].value;
         let displayColor = $("#display-color")[0].value;
         let point_seq = 10;
 
         let query = {
-            where: `route_name = '${routeName}'`,
+            where: routeNameWhere(routeName),
             outFields: ["*"],
             orderByFields: ["point_seq ASC"]
         }
 
-        uamLyr.queryFeatures(query)
+        return uamLyr.queryFeatures(query)
             .then((r) => {
                 console.log(r);
 
@@ -228,7 +230,7 @@ define([
                         });
                 
                         // Calculate the distance of the route
-                        let distance = geometryEngine.geodesicLength(polyline, "nautical-miles").toFixed(2);
+                        let distance = routeLength(polyline);
     
                         let point = new Point({
                             x: points[i][0],
@@ -273,7 +275,7 @@ define([
                         });
                 
                         // Calculate the distance of the route
-                        let distance = geometryEngine.geodesicLength(polyline, "nautical-miles").toFixed(2);
+                        let distance = routeLength(polyline);
                         
                         let point = new Point({
                             x: points[i][0],
@@ -325,7 +327,7 @@ define([
                     });
             
                     // Calculate the distance of the route
-                    let distance = geometryEngine.geodesicLength(polyline, "nautical-miles").toFixed(2);
+                    let distance = routeLength(polyline);
 
                     for (let i=0; i<points.length; i++) {
                         let point = new Point({
@@ -371,7 +373,7 @@ define([
                     });
             
                     // Calculate the distance of the route
-                    let distance = geometryEngine.geodesicLength(polyline, "nautical-miles").toFixed(2);
+                    let distance = routeLength(polyline);
 
                     for (let i=0; i<points.length; i++) {
                         let point = new Point({
@@ -410,9 +412,15 @@ define([
                     deleteFeatures: deletePoints
                 }
 
-                uamLyr.applyEdits(edits)
+                return uamLyr.applyEdits(edits)
                     .then((r) => {
-                        console.log(r);
+                        const failed = [...r.addFeatureResults, ...r.updateFeatureResults, ...r.deleteFeatureResults]
+                            .find((result) => result.error);
+                        if (failed) {
+                            throw failed.error;
+                        }
+                        setRouteVisibility(routeName, false);
+                        return setRouteVisibility(routeName, true);
                     });
             });
     }
@@ -429,7 +437,7 @@ define([
         }
 
         let query = {
-            where: `route_name = '${routeName}'`,
+            where: routeNameWhere(routeName),
             outFields: ["*"],
             orderByFields: ["point_seq ASC"]
         }
@@ -449,13 +457,17 @@ define([
                     deleteFeatures: deletePoints
                 }
 
-                uamLyr.applyEdits(edits)
+                return uamLyr.applyEdits(edits)
                     .then((r) => {
-                        console.log(r);
+                        const failed = r.deleteFeatureResults.find((result) => result.error);
+                        if (failed) {
+                            throw failed.error;
+                        }
 
-                        elevationProfile.input = [];
-                        elevationProfile.visibleElements.legend = false;
-                        elevationProfile.visibleElements.chart = false;
+                        for (const profile of [elevationProfile, elevationProfile3D]) {
+                            profile.geometry = null;
+                            setProfileChartVisible(profile, false);
+                        }
                 
                         $("#waypoint-table tbody tr").remove();
                         $("#waypoint-list").css("display", "none");
@@ -468,7 +480,7 @@ define([
         
                         mapView.graphics.removeAll();
 
-                        mapView.popup.close();
+                        mapElement.closePopup();
 
                         // Delete the current list of existing routes
                         $("#existing-routes").empty();
@@ -478,11 +490,15 @@ define([
                         }, 1000);
                     });
                 
-            })
+            }).catch((error) => {
+                console.error(`Could not delete route "${routeName}":`, error);
+            });
     }
 
     function populateExistingRoutes(selectedItems) {
+        pendingRoutes.clear();
         existingRoutesLyr.removeAll();
+        routeBufferLyr.removeAll();
 
         const query = {
             where: "1=1",
@@ -491,44 +507,69 @@ define([
             returnGeometry: true
         };
 
+        const list = document.getElementById("existing-routes");
+        list.loading = true;
         uamLyr.queryFeatures(query)
             .then((results) => {
+                list.replaceChildren();
                 const uniqueRoutes = new Set();
                 for (let feature of results.features) {
                     const routeName = feature.attributes.route_name;
-                    if(!uniqueRoutes.has(routeName)) {
-                        if (selectedItems.includes(routeName)) {
-                            uniqueRoutes.add(routeName);
-
-                            $("#existing-routes").append(
-                                "<calcite-list-item selected value='" + feature.attributes.OBJECTID + "' label='" + feature.attributes.route_name + "' description='Distance: " + feature.attributes.distance + " nautical miles'></calcite-list-item>"
-                            );
-
-                            createSelectedRoute(routeName);
-                        } else {
-                            uniqueRoutes.add(routeName);
-
-                            $("#existing-routes").append(
-                                "<calcite-list-item value='" + feature.attributes.OBJECTID + "' label='" + feature.attributes.route_name + "' description='Distance: " + feature.attributes.distance + " nautical miles'></calcite-list-item>"
-                            );
-                        }
+                    if (uniqueRoutes.has(routeName)) {
+                        continue;
+                    }
+                    uniqueRoutes.add(routeName);
+                    const item = document.createElement("calcite-list-item");
+                    item.setAttribute("label", routeName);
+                    item.setAttribute("description", `Distance: ${feature.attributes.distance} nautical miles`);
+                    const selected = selectedItems.includes(routeName);
+                    item.toggleAttribute("selected", selected);
+                    list.append(item);
+                    if (selected) {
+                        setRouteVisibility(routeName, true);
                     }
                 }
-                $("#existing-routes")[0].loading = false;
+            }).catch((error) => {
+                console.error("Could not load the existing routes:", error);
+            }).finally(() => {
+                list.loading = false;
             });
     }
 
-    function createSelectedRoute(routeName) {
+    function routeNameWhere(routeName) {
+        return `route_name = '${routeName.replaceAll("'", "''")}'`;
+    }
+
+    async function setRouteVisibility(routeName, selected) {
+        if (!selected) {
+            pendingRoutes.delete(routeName);
+            for (const layer of [existingRoutesLyr, routeBufferLyr]) {
+                layer.removeMany(layer.graphics.filter((graphic) => graphic.attributes.route_name === routeName).toArray());
+            }
+            return;
+        }
+        if (pendingRoutes.has(routeName) || existingRoutesLyr.graphics.some((graphic) => graphic.attributes.route_name === routeName)) {
+            return;
+        }
+        const request = Symbol();
+        pendingRoutes.set(routeName, request);
         let query = {
-            where: `route_name = '${routeName}'`,
+            where: routeNameWhere(routeName),
             returnZ: true,
             returnGeometry: true,
+            outSpatialReference: mapView.spatialReference,
             outFields: ["*"],
             orderByFields: ["point_seq ASC"]
         };
 
-        uamLyr.queryFeatures(query)
-            .then((results) => {
+        try {
+                const results = await uamLyr.queryFeatures(query);
+                if (pendingRoutes.get(routeName) !== request) {
+                    return;
+                }
+                if (results.features.length < 2) {
+                    throw new Error("The route has fewer than two waypoints.");
+                }
                 let paths = [],
                     navIds = [],
                     route_name = results.features[0].attributes.route_name,
@@ -583,12 +624,12 @@ define([
                             {
                                 title: "Edit Route",
                                 id: "edit-attributes",
-                                className: "esri-icon-edit"
+                                icon: "pencil"
                             },
                             {
                                 title: "Delete Route",
                                 id: "delete-route", 
-                                className: "esri-icon-trash"
+                                icon: "trash"
                             }
                         ]
                     },
@@ -599,28 +640,23 @@ define([
                     }
                 });
 
-                let existingGraphic = isRouteDrawn(existingRoutesLyr, routeGraphic);
-                if (existingGraphic) {
-                    existingRoutesLyr.remove(existingGraphic);
-                    createRouteBuffer(routeGraphic);
-                } else {
-                    existingRoutesLyr.add(routeGraphic);
-                    createRouteBuffer(routeGraphic);
-                }
-            });
-
-    }
-
-    function isRouteDrawn(graphicsLayer, graphic) {
-        return graphicsLayer.graphics.items.find(function(g) {
-            return JSON.stringify(g.attributes) == JSON.stringify(graphic.attributes) &&
-                   JSON.stringify(g.geometry) == JSON.stringify(graphic.geometry);
-        })
+                createRouteBuffer(routeGraphic);
+                existingRoutesLyr.add(routeGraphic);
+        } catch (error) {
+            console.error(`Could not display route "${routeName}":`, error);
+        } finally {
+            if (pendingRoutes.get(routeName) === request) {
+                pendingRoutes.delete(routeName);
+            }
+        }
     }
 
     function createRouteBuffer(routeGraphic) {
 
-        const buffer = geometryEngine.buffer(routeGraphic.geometry, 0.3, "nautical-miles");
+        const buffer = bufferOperator.bufferExecute(routeGraphic.geometry, 0.3, { unit: "nautical-miles" });
+        if (!buffer) {
+            throw new Error("Could not calculate the route protection buffer.");
+        }
         
         let bufferGraphic = new Graphic({
             geometry: buffer,
@@ -635,28 +671,7 @@ define([
             attributes: routeGraphic.attributes
         });
 
-        let existingBuffer = isBufferDrawn(routeBufferLyr, bufferGraphic);
-        if (existingBuffer) {
-            routeBufferLyr.remove(existingBuffer);
-        } else {
-            routeBufferLyr.add(bufferGraphic);
-        }
+        routeBufferLyr.add(bufferGraphic);
     }
 
-    function isBufferDrawn(routeBufferLyr, bufferGraphic) {
-        return routeBufferLyr.graphics.items.find(function(g) {
-            return JSON.stringify(g.attributes) == JSON.stringify(bufferGraphic.attributes) &&
-            JSON.stringify(g.geometry) == JSON.stringify(bufferGraphic.geometry);
-        })
-    }
-
-    return {
-        nextTableRow: nextTableRow,
-        drawPrelimPath: drawPrelimPath,
-        saveNewRoute: saveNewRoute,
-        populateExistingRoutes: populateExistingRoutes,
-        saveRouteEdits: saveRouteEdits,
-        createSelectedRoute: createSelectedRoute,
-        deleteRoute: deleteRoute
-    }
-})
+export { nextTableRow, drawPrelimPath, saveNewRoute, populateExistingRoutes, saveRouteEdits, setRouteVisibility, deleteRoute };

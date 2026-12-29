@@ -2,15 +2,34 @@
  * Copyright (c) 2024. Cobec Consulting Incorporated
  ******************************************************************************/
 
-html, body, #view-div, #inset-div {
+html, body, #map-views {
     padding: 0;
     margin: 0;
     height: 100%;
     width: 100%;
 }
 
-#inset-div {
+#map-views {
+  position: relative;
+}
+
+#view-div, #inset-div {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+#map-views .inactive-view {
   display: none;
+}
+
+#map-views .activating-view {
+  visibility: hidden;
+}
+
+[hidden] {
+  display: none !important;
 }
 
 #header-title {
@@ -94,14 +113,6 @@ html, body, #view-div, #inset-div {
   display: none;
 }
 
-.esri-layer-list__item-container {
-  padding: 12px 5px 12px 5px !important;
-}
-
-.esri-expand__content {
-  overflow-y: scroll !important;
-}
-
 .list-container {
   max-height: 200px !important;
 }
@@ -126,15 +137,8 @@ html, body, #view-div, #inset-div {
   margin-bottom: 10px;
 }
 
-#elevation-profile {
-  height: -webkit-fill-available;
-  width: -webkit-fill-available;
-}
-
-#elevation-profile3d {
-  height: -webkit-fill-available;
-  width: -webkit-fill-available;
-  display: none;
+#elevation-profile, #elevation-profile3d {
+  width: 100%;
 }
 
 #waypoint-table td {
@@ -155,10 +159,6 @@ html, body, #view-div, #inset-div {
   margin: 5px;
 }
 
-.esri-elevation-profile__header {
-  display: none;
-}
-
 #edit-form {
   margin: 5px;
   display: none;
@@ -176,10 +176,6 @@ html, body, #view-div, #inset-div {
 
 .am5-tooltip-container {
   background-color: aqua;
-}
-
-.esri-editor__panel-content {
-  min-height: 10px !important;
 }
 
 #map-content, #routes-container, #vertiports-container, #aam-fixes-container, #analysis-tools-container {

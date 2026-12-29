@@ -2,44 +2,20 @@
  * Copyright (c) 2024. Cobec Consulting Incorporated
  *******************************************************************************/
 
-define([
-    "esri/widgets/ElevationProfile"
-], (ElevationProfile) => {
+await customElements.whenDefined("arcgis-elevation-profile");
 
-    function createElevationProfile(view, container) {
-        const elevationProfile = new ElevationProfile({
-            view: view,
-            profiles: [
-                {
-                    type: "ground"
-                },
-                {
-                    type: "input",
-                    id: "MSL",
-                    title: "Flight Plan"
-                }
-            ],
-            visibleElements: {
-                legend: false,
-                chart: false,
-                clearButton: false,
-                settingsButton: false,
-                sketchButton: false,
-                selectButton: false,
-                uniformChartScalingToggle: false
-            },
-            container: container,
-            unit: "nautical-miles"
-        });
-        
-        elevationProfile.viewModel.effectiveUnits.elevation = "feet";
+export const elevationProfile = document.getElementById("elevation-profile");
+export const elevationProfile3D = document.getElementById("elevation-profile3d");
 
-        return elevationProfile;
-    }
+for (const profile of [elevationProfile, elevationProfile3D]) {
+    profile.profiles = [
+        { type: "ground" },
+        { type: "input", id: "MSL", title: "Flight Plan" }
+    ];
+}
 
-    return {
-        createElevationProfile: createElevationProfile
-    }
-    
-    
-});
+export function setProfileChartVisible(profile, visible) {
+    profile.hideLegend = !visible;
+    profile.hideChart = !visible;
+    profile.hidden = !visible || document.getElementById(profile.getAttribute("reference-element")).inert;
+}
