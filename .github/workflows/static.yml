@@ -28,8 +28,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # Static build: served from /AIME/, no route assistant (Pages can't run the /api server), with a 404.html SPA fallback.
       - name: Build AIME
-        run: npm run build -- --base=/AIME/
+        run: npm run build:pages
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
